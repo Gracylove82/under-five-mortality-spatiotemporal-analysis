@@ -1,0 +1,141 @@
+---
+title: "Temperature and rainfall data"
+author: "Grace"
+date: "2025-07-15"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, warning=FALSE, message=FALSE}
+# --- Step 1: Load All Necessary Libraries ---
+library(sf)          # For handling shapefiles and spatial data
+library(dplyr)       # For data manipulation
+library(stringr)     # For text manipulation (used in your loading code)
+library(lubridate)   # For working with dates
+library(ggplot2)    # For plotting
+library(purrr)
+library(terra)       # For handling raster data (like NetCDF files)
+library(tidyr)       # For data tidying (pivoting from wide to long)
+library(tidyverse) # Includes dplyr, tidyr, stringr, purrr, readr
+library(readr)       # For reading and writing CSV files
+```
+
+
+
+
+
+```{r}
+# =============================================================================
+# PART I: LOAD AND PREPARE SPATIAL DATA
+# =============================================================================
+
+# --- STEP 1: Read and Combine the 18 Cluster Shapefiles ---
+folder_path <- "./Updated Cluster/" 
+shapefiles <- list.files(folder_path, pattern = "\\.shp$", full.names = TRUE)
+
+common_cols <- c("OBJECTID", "EA", "FIRST_EA_N", "SECT_NAME", "SECT_CODE", 
+                 "CHIEFDOM_C", "CHIEFDOM_N", "DCODE", "DNAME", 
+                 "REGION_COD", "REGION_NAM", "LOC_NAME", 
+                 "EACODE", "LOC_NAMEs", "Shape_Leng", "Shape_Area")
+
+cluster_list <- lapply(shapefiles, function(path) {
+  tryCatch({
+    cluster_sf <- st_read(path, quiet = TRUE)
+    cluster_id_from_filename <- str_extract(basename(path), "\\d+")
+    cols_to_select <- intersect(common_cols, names(cluster_sf))
+    cluster_sf %>%
+      select(all_of(cols_to_select)) %>%
+      mutate(cluster_id = as.integer(cluster_id_from_filename))
+  }, error = function(e) {
+    message("⚠️ Failed to process: ", basename(path), " - ", e$message)
+    return(NULL)
+  })
+})
+
+all_clusters_raw <- bind_rows(purrr::compact(cluster_list))
+
+# --- STEP 2: Create a Clean, Unique EA Reference Object ---
+ea_boundaries_sf <- all_clusters_raw %>%
+  rename(EA_Code = EA) %>%
+  distinct(EA_Code, .keep_all = TRUE) %>%
+  st_make_valid()
+
+print(paste("Successfully loaded and combined", nrow(ea_boundaries_sf), "unique EAs."))
+
+# =============================================================================
+# PART II: READ AND EXTRACT DATA FROM THE NETCDF FILE
+# =============================================================================
+
+# --- STEP 3: Prepare Centroids for Extraction ---
+print("Preparing EA centroids in WGS84 (lat/lon)...")
+ea_centroids_sf <- ea_boundaries_sf %>%
+  select(EA_Code, geometry) %>%
+  st_centroid() %>%
+  st_transform(crs = 4326) # WGS84 (EPSG:4326)
+
+# --- STEP 4: Load and Process the NetCDF file ---
+netcdf_path <- "./Temp data/data_stream-moda.nc"
+print(paste("Loading NetCDF file from:", netcdf_path))
+temp_brick <- rast(netcdf_path)
+
+print("Converting temperature units from Kelvin to Celsius...")
+temp_brick_celsius <- temp_brick - 273.15
+
+# --- STEP 5: Extract values for EA centroids ---
+print("Extracting temperature values for all EAs...")
+# THIS LINE IS CORRECTED: wrapped ea_centroids_sf in vect()
+extracted_temp_values <- terra::extract(temp_brick_celsius, vect(ea_centroids_sf))
+extracted_temp_values$EA_Code <- ea_centroids_sf$EA_Code
+
+print("Preview of extracted data (in 'wide' format):")
+head(extracted_temp_values)
+
+# =============================================================================
+# PART III: TIDY THE EXTRACTED DATA (MANUAL DATE ASSIGNMENT)
+# =============================================================================
+
+print("Pivoting data from wide to long format...")
+
+number_of_months <- nlyr(temp_brick_celsius)
+date_sequence <- seq(from = as.Date("2019-01-01"), by = "month", length.out = number_of_months)
+
+monthly_temp_data_cleaned <- extracted_temp_values %>%
+  pivot_longer(
+    cols = -c(ID, EA_Code),
+    names_to = "layer_name",
+    values_to = "mean_monthly_temp_c"
+  ) %>%
+  arrange(EA_Code, layer_name) %>%
+  mutate(month_start = rep(date_sequence, times = length(unique(EA_Code)))) %>%
+  select(EA_Code, month_start, mean_monthly_temp_c)
+
+# --- Final Output Check ---
+print("Processing complete. Preview of the final cleaned temperature data:")
+head(monthly_temp_data_cleaned)
+print(paste("Number of NAs in month_start column (should be 0):", sum(is.na(monthly_temp_data_cleaned$month_start))))
+print(paste("Total rows in final cleaned data:", nrow(monthly_temp_data_cleaned)))
+
+# =============================================================================
+# PART IV: SAVE THE PROCESSED DATA AS CSV
+# =============================================================================
+print("Saving cleaned data as a CSV file...")
+processed_data_folder <- "processed_data/"
+dir.create(processed_data_folder, showWarnings = FALSE)
+output_csv_path <- paste0(processed_data_folder, "monthly_temperature_data.csv")
+write_csv(monthly_temp_data_cleaned, file = output_csv_path)
+print(paste("✅ Done! Temperature data saved successfully to:", output_csv_path))
+```
+
+
+
+
+
+
+
+
+
+
+
