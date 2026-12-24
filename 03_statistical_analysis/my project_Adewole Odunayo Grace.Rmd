@@ -1,0 +1,4785 @@
+---
+title: "My Project Analysis real"
+author: "Grace"
+date: "2025-07-08"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+#Read in Necessary Libraries
+
+```{r, warning=FALSE, message=FALSE}}
+library(readxl)
+library(ggplot2)
+library(MASS)     # For glm.nb()
+library(dplyr)
+library(tidyr) # For pivot_wider
+library(lubridate)
+library(scales)
+library(ggthemes)
+library(ggmap)
+library(finalfit)
+library(kableExtra)
+library(forcats)  # For factor manipulation
+library(stringr)
+library(tidyverse)
+library(gtsummary) # For the univariate regression table
+library(flextable)
+library(openxlsx)
+library(cardx)
+library(ggplot2)
+library(ggspatial)
+library(sf)
+library(patchwork) # For combining plots
+library(spdep)
+library(spatstat)    # The core package for point pattern analysis
+library(terra)       # For converting the result to a raster
+library(tidyterra)   # For the geom_spatraster() function
+library(INLA)
+library(leaflet)
+library(htmltools)
+library(GGally) # For the correlation plot
+library(rosm) # For the basemap
+library(spatstat)
+library(purrr)
+library(ggrepel) # For better labels
+library(mice) # For data impuatation
+
+
+```
+
+
+
+
+#read in data
+
+```{r}
+mydf = read_xlsx("./GeoLocationData.xlsx")
+
+head(mydf)
+```
+
+#Check the variable name
+
+```{r}
+names(mydf)
+```
+
+# arrange the data by Dod, in ascending order
+
+```{r}
+mydf = mydf[order(mydf$Dod),]
+#head(mydf)
+#tail(mydf)
+```
+
+
+#keep the data for 2019 to 2024
+
+```{r}
+mydf = mydf[mydf$Dod >= "2019-01-01" & mydf$Dod <= "2024-12-31",]
+head(mydf)
+tail(mydf)
+```
+
+# check the number of rows and columns
+
+```{r}
+dim(mydf)
+nrow(mydf)
+ncol(mydf)
+```
+
+
+# check the data types of each column
+
+```{r}
+str(mydf)
+
+
+```
+
+
+```{r}
+names(mydf)
+
+```
+
+
+```{r}
+
+mydf_clean <- mydf %>%
+  mutate(
+    
+    #  Clean and Convert Geographic Coordinates 
+    # Replace common typos like underscores with hyphens
+    geolong = str_replace_all(geolong, "_", "-"),
+    geolat = str_replace_all(geolat, "_", "-"),
+    
+    # Fix specific, known formatting errors like a missing decimal point
+    geolong = if_else(
+      str_detect(geolong, "^-12[0-9]{5,}$") & !str_detect(geolong, "\\."), 
+      str_replace(geolong, "^(-12)", "\\1."),
+      geolong
+    ),
+    geolat = if_else(
+      str_detect(geolat, "^8[0-9]{5,}$") & !str_detect(geolat, "\\."),
+      str_replace(geolat, "^(8)", "\\1."),
+      geolat
+    ),
+
+    # Truncate to a maximum of 4 decimal places by extracting the first valid pattern
+    geolong = str_extract(geolong, "-?\\d+\\.\\d{1,4}"),
+    geolat = str_extract(geolat, "\\d+\\.\\d{1,4}"),
+    
+    #convert the cleaned strings to a numeric data type
+    geolat = as.numeric(geolat),
+    geolong = as.numeric(geolong),
+
+    #  Convert other columns ---
+    MothersAge = as.integer(MothersAge),
+
+    #  Clean up factor levels
+    Sex = forcats::fct_recode(Sex, "Female" = "FeMale"),
+    
+    # Create a new, standardized age group variable
+    age_group_standard = case_when(
+      AgeGroup == "Stillbirth" ~ "Stillbirth",
+      AgeGroup %in% c("Death in the first 24 hours", "Early Neonate (1 to 6 days)", "Late Neonate (7 to 27 days)") ~ "Neonatal (0-27 days)",
+      AgeGroup == "Infant" ~ "Post-neonatal Infant (28d - <1y)",
+      AgeGroup == "Child" ~ "Child (1-<5 years)",
+      TRUE ~ as.character(AgeGroup) # A fallback for any unexpected categories
+    ),
+    
+    # Convert the new variable to a factor with a logical order
+    age_group_standard = factor(age_group_standard, levels = c(
+      "Stillbirth",
+      "Neonatal (0-27 days)",
+      "Post-neonatal Infant (28d - <1y)",
+      "Child (1-<5 years)"
+    )),
+
+    # Convert other key character columns to factors
+    across(
+      .cols = c(MITSFlag, Sex, Location, DecodeCompleted, WealthIndex, 
+                MothersAgeGrp, MaritalStatus, Residence, Occupation, Religion, EducationLevel),
+      .fns = as.factor
+    ),
+
+    # Re-order other important factors for logical plotting
+    WealthIndex = factor(WealthIndex, levels = c("Poorest", "Poorer", "Middle", "Richer", "Richest")),
+
+    # Create useful date components for temporal aggregation
+    death_year = year(Dod),
+    death_month_num = month(Dod),
+
+    # Create a more descriptive MITS Flag variable for clarity
+    MITS_Status = factor(ifelse(MITSFlag == "MITS", "Yes", "No"), levels = c("No", "Yes"))
+
+  ) %>%
+  
+  #Rename columns to a consistent style (e.g., snake_case)
+  rename(
+    wealth_score = WealthScore,
+    wealth_index = WealthIndex,
+    mother_age = MothersAge,
+    mother_age_group = MothersAgeGrp,
+    marital_status = MaritalStatus,
+    education_level = EducationLevel,
+    catchment_id = CatchmentId,
+    age_in_years = AgeYears,
+    age_in_months = AgeMonths,
+    age_in_days = AgeDays,
+    age_in_hours = AgeHours,
+    decode_completed = DecodeCompleted,
+    immediate_cod = ImmediateCOD,
+    underlying_cod = UnderlyingCOD,
+    date_of_decode = DateOfDeCoDe,
+    date_of_birth = Dob,
+    date_of_death = Dod,
+    location = Location,
+    age_group_old = AgeGroup, 
+    residence = Residence,
+    age_category = age_group_standard
+  )
+
+# Verification and Final Preparation
+
+str(mydf_clean)
+
+# Check for any remaining NAs in the crucial geolocations
+summary(mydf_clean[, c("geolat", "geolong")])
+
+# Check the new age group categories and counts
+
+print(table(mydf_clean$age_category, useNA = "ifany"))
+
+# Create a final dataset for spatial analysis by removing rows with missing coordinates
+
+mydf_spatial <- mydf_clean %>%
+  filter(!is.na(geolat) & !is.na(geolong))
+
+# Report the number of rows dropped due to missing geolocations
+print(paste("Original rows:", nrow(mydf)))
+print(paste("Rows with valid geolocations:", nrow(mydf_spatial)))
+print(paste("Rows dropped due to missing geolocations:", nrow(mydf) - nrow(mydf_spatial)))
+```
+
+
+# drop age_in_hours, age_in_days, mother_age columns since i will not need it
+
+```{r}
+mydf_clean = mydf_clean %>%
+   dplyr::select(-c(age_in_hours, age_in_days, mother_age))
+```
+
+
+```{r}
+missing_values <- mydf_clean %>%
+  summarise(across(everything(), ~ sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "column", values_to = "missing_count") %>%
+  filter(missing_count > 0)
+
+missing_values
+```
+
+```{r}
+head(mydf_clean)
+
+str(mydf_clean)
+```
+
+
+#drop the row with missing champs_id(it's just 1 row)
+
+```{r}
+mydf_clean <- mydf_clean %>%
+  filter(!is.na(champs_id))
+```
+
+
+#drop the missing geolat since it's just one
+
+```{r}
+mydf_clean <- mydf_clean %>%
+  filter(!is.na(geolat))
+
+```
+
+
+
+```{r}
+missing_values <- mydf_clean %>%
+  summarise(across(everything(), ~ sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "column", values_to = "missing_count") %>%
+  filter(missing_count > 0)
+
+missing_values
+```
+
+
+```{r}
+dim(mydf_clean)
+```
+
+
+```{r}
+head(mydf_clean)
+```
+
+
+```{r}
+names(mydf_clean)
+#unique(mydf_clean$wealth_index)
+```
+
+
+
+
+
+#Filter for only Bombali
+
+```{r}
+#Filter for Bombali Catchment Only
+
+mydf_new <- mydf_clean %>%
+  filter(catchment_id == "Bombali")
+
+
+print(paste("Original number of rows (Bo & Bombali):", nrow(mydf_clean)))
+print(paste("Number of rows after filtering for Bombali only:", nrow(mydf_new)))
+
+
+# Arrange the Data Frame
+
+my_df <- mydf_new %>%
+  arrange(
+    desc(decode_completed),
+    date_of_death
+  )
+
+#Step 3: View the Result
+
+head(my_df %>%  dplyr::select(champs_id, date_of_death, decode_completed, underlying_cod))
+
+print("Preview of the bottom of the arranged Bombali data:")
+tail(my_df %>%  dplyr::select(champs_id, date_of_death, decode_completed, underlying_cod))
+
+
+```
+
+
+
+
+
+
+
+```{r}
+# Save the final, complete panel dataset
+processed_data_folder <- "processed_data/"
+dir.create(processed_data_folder, showWarnings = FALSE)
+output_csv_path <- paste0(processed_data_folder, "my_Bombali_df.csv")
+write_csv(my_df, file = output_csv_path)
+
+print(paste("✅ Done! Saved to", output_csv_path))
+
+```
+
+
+```{r}
+unique(my_df$underlying_cod)
+
+```
+
+
+
+
+#Creating cod category column
+
+```{r}
+
+my_df_real <- my_df %>%
+  mutate(
+    # Create the new, grouped Cause of Death category
+    underlying_cod_category = case_when(
+      underlying_cod %in% c("Other infections", "Other") ~ "Other Causes",
+      underlying_cod %in% c("Congenital birth defects", "Congenital infection") ~ "Congenital Anomalies/Infections",
+      
+     
+      !is.na(underlying_cod) ~ as.character(underlying_cod),
+      
+      # If the original is NA, the new one will also be NA
+      TRUE ~ NA_character_
+    ),
+    
+    # Convert the new category to a factor for plotting
+    underlying_cod_category = as.factor(underlying_cod_category)
+  )
+
+```
+
+
+
+```{r}
+head(my_df_real)
+```
+
+
+
+```{r}
+unique(my_df_real$underlying_cod_category)
+```
+
+
+
+```{r}
+#Define variables for the summary table
+
+columns_to_summarize <- c(
+  "age_category", 
+  "Sex",
+  "MITS_Status", # This will show if there's a difference in MITS status between DeCoDe groups
+  "mother_age_group",
+  "marital_status",
+  "residence",
+  "education_level",
+  "wealth_index",
+  "location", # Location of death
+  "Occupation", # Mother's occupation
+  "Religion" # Mother's religion
+)
+
+# Generate the Stratified Summary Table
+
+descriptive_table_by_decode <- my_df_real %>%
+  # Select only the columns needed for the table
+   dplyr::select(decode_completed, all_of(columns_to_summarize)) %>%
+  
+  tbl_summary(
+    by = decode_completed, # Stratify by whether DeCoDe was completed
+    
+    # Standard settings
+    statistic = all_categorical() ~ "{n} ({p}%)",
+    missing = "ifany",
+    missing_text = "Missing",
+    
+    # Add variable labels for a professional look
+    label = list(
+      age_category ~ "Child Age Group",
+      MITS_Status ~ "MITS Performed",
+      mother_age_group ~ "Mother's Age Group",
+      education_level ~ "Maternal Education",
+      wealth_index ~ "Household Wealth Index",
+      location ~ "Location of Death",
+      Occupation ~ "Mother's occupation",
+      Religion ~ "Mother's religion",
+      Sex ~ "Child's gender",
+      marital_status ~ "Mother's Marital Status",
+      residence ~ "Mother's Residence"
+    )
+  ) %>%
+  
+  # Add Statistical Tests
+  # This automatically chooses Chi-squared or Fisher's Exact test
+  add_p(
+    # This part tells gtsummary to also report the name of the test used
+    test.args = all_tests("fisher.test") ~ list(workspace = 2e9),
+    pvalue_fun = ~style_pvalue(.x, digits = 2)
+  ) %>%
+  
+  # Add an "Overall" column for context
+  add_overall() %>%
+  
+  # Professional headers
+  modify_header(label ~ "**Characteristic**") %>%
+  modify_spanning_header(c("stat_1", "stat_2") ~ "**DeCoDe Panel Completed**") %>%
+  bold_labels()
+
+# Display the Table
+descriptive_table_by_decode
+```
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Generate a Descriptive Summary Table for the Bombali Cohort
+# =============================================================================
+
+# Step 1: Prepare the data
+
+# Define the columns you want to summarize
+columns_to_summarize <- c(
+  "age_category", 
+  "Sex", 
+  "MITS_Status",
+  "mother_age_group",
+  "marital_status",
+  "residence",
+  "education_level",
+  "Occupation",
+  "Religion",
+  "wealth_index",
+  "location"
+)
+
+# Prepare the data for gtsummary by selecting columns and ordering factors
+
+descriptive_data_bombali <- my_df_real %>%
+  # Reorder factor levels for a professional table layout
+  mutate(
+    education_level = try(fct_relevel(education_level, "No Education", "Primary", "Secondary", "Tertiary", "Unknown"), silent = TRUE),
+    wealth_index = try(fct_relevel(wealth_index, "Poorest", "Poorer", "Middle", "Richer", "Richest"), silent = TRUE)
+  ) %>%
+  # Select only the columns we will actually summarize
+   dplyr::select(any_of(columns_to_summarize))
+
+#Generate the Summary Table using gtsummary
+
+summary_table_bombali <- descriptive_data_bombali %>%
+  tbl_summary(
+    # report statistics for all categorical variables
+    # The format is "{n} ({p}%)" -> count (percentage %)
+    statistic = all_categorical() ~ "{n} ({p}%)",
+    
+    # Specify how to handle missing values
+    missing = "ifany",
+    missing_text = "Missing",
+    
+    # Customize labels for each variable for a professional look
+    label = list(
+      age_category ~ "Child Age Group",
+      MITS_Status ~ "MITS Performed",
+      mother_age_group ~ "Mother's Age Group",
+      education_level ~ "Maternal Education",
+      wealth_index ~ "Household Wealth Index",
+      location ~ "Location of Death",
+      Occupation ~ "Mother's Occupation",
+      Religion ~ "Mother's Religion",
+      Sex ~ "Child Sex",
+      marital_status ~ "Mother's Marital Status",
+      residence ~ "Mother's Residence"
+    )
+  ) %>%
+  
+  # --- Modify the header for the single summary column ---
+  # The "{N}" placeholder automatically pulls the total number of observations.
+  modify_header(stat_0 ~ "**Overall** (N = {N})") %>%
+  
+  # We can also bold the variable labels for a professional look
+  bold_labels() %>%
+
+  # Add a main title to the table itself
+  modify_caption("**Table 4.1: Characteristics of Under-Five Deaths in Bombali Catchment (2019-2024)**")
+
+
+#  Display and Save the Table
+
+
+summary_table_bombali
+
+# save as a Word document
+library(flextable)
+summary_table_bombali %>%
+  as_flex_table() %>%
+  flextable::save_as_docx(path = "./bombali_descriptive_table_real.docx")
+
+
+```
+
+
+
+
+
+# Summary stat of underlying cod for those whose decode were completed
+
+```{r}
+# =============================================================================
+# SCRIPT: Analyze Determined Causes of Death for DeCoDe Completed Cases
+# =============================================================================
+
+#  Filter for the Relevant Data Subset 
+
+decode_completed_data <- my_df_real %>%
+  filter(decode_completed == "Yes") 
+
+# Create the Bar Chart of Underlying Cause of Death Categories
+
+# First, prepare the summary data for the plot
+cod_summary <- decode_completed_data %>%
+  # Filter out any remaining NA values in our new category, just in case
+  filter(!is.na(underlying_cod_category)) %>%
+  # Count the occurrences of each cause and sort them
+  count(underlying_cod_category, sort = TRUE, name = "count") %>%
+  # Calculate the percentage for labeling
+  mutate(percentage = (count / sum(count)) * 100)
+
+
+# Create the bar chart using ggplot2
+codplot2 = ggplot(cod_summary, aes(x = reorder(underlying_cod_category, count), y = count)) +
+  geom_bar(stat = "identity", fill = "steelblue", width = 0.5) +
+  # Add the count and percentage as a text label on each bar
+  geom_text(
+    aes(label = paste0(count, " (", round(percentage, 1), "%)")), 
+    hjust = -0.1,  # Position the text just to the right of the bar
+    size = 3.5,
+    color = "black"
+  ) +
+  coord_flip() + # Flip coordinates to make long labels easy to read
+  labs(
+    title = "Distribution of Underlying Causes of Death in Bombali Catchment Area",
+    subtitle = paste("MITS-Investigated Cases with Completed DeCoDe Reviews"),
+    x = "Underlying Cause of Death",
+    y = "Number of Deaths"
+  ) +
+  # Adjust the plot's y-axis limits to make space for the text labels
+  scale_y_continuous(limits = c(0, max(cod_summary$count) * 2.0)) +
+  theme_minimal(base_size = 8) +
+  theme(
+    panel.grid.major.y = element_blank(), # Clean up the look by removing horizontal grid lines
+    panel.grid.minor.x = element_blank()
+  )
+
+
+#Create a Summary Table of Cause of Death by Age Group
+
+# We will use gtsummary to create a professional cross-tabulation.
+# For this table, we will exclude stillbirths as their causes are not comparable
+# to liveborn child mortality causes.
+
+
+cod_by_age_table <- decode_completed_data %>%
+  # Filter for only live births with a determined cause of death
+  filter(age_category != "Stillbirth" & !is.na(underlying_cod_category)) %>%
+  # Select the two variables of interest
+   dplyr::select(underlying_cod_category, age_category) %>%
+  
+  # Create the cross-tabulation
+  tbl_cross(
+    row = underlying_cod_category,
+    col = age_category,
+    percent = "cell", # Or "row" or "col"
+    missing = "no"
+  ) %>%
+  
+
+  
+  # Add a title to the table object
+  modify_caption("**Table 4.Y: Distribution of Cause of Death by Age Group for Live Births**")
+
+# Display the table
+cod_by_age_table
+```
+
+
+
+
+
+#save cause of death plot
+
+```{r}
+# Save the plot as a PDF
+ggsave("codplot2.pdf", plot = codplot2, width = 7, height = 7, dpi = 300)
+
+```
+
+
+
+
+
+
+```{r}
+
+# Filter for cases with a determined cause of death.
+decode_completed_data <- my_df_real %>%
+  filter(decode_completed == "Yes" & !is.na(underlying_cod_category))
+
+total_n_decode <- nrow(decode_completed_data)
+
+# =============================================================================
+# PLOT A: STILLBIRTHS
+# =============================================================================
+# --- 2. Create the plot for Stillbirths ---
+stillbirth_cod_summary <- decode_completed_data %>%
+  filter(age_category == "Stillbirth") %>%
+  count(underlying_cod_category, sort = TRUE, name = "count") %>%
+  mutate(percentage = (count / sum(count)) * 100)
+
+if (nrow(stillbirth_cod_summary) > 0) {
+  plot_stillbirth <- ggplot(stillbirth_cod_summary, aes(x = reorder(underlying_cod_category, count), y = count)) +
+    geom_bar(stat = "identity", fill = "#E69F00") + # Orange
+    geom_text(aes(label = paste0(count, " (", round(percentage, 1), "%)")), hjust = -0.1, size = 3) +
+    coord_flip() +
+    labs(title = "Stillbirths", x = NULL, y = "Number of Deaths") +
+    scale_y_continuous(limits = c(0, max(stillbirth_cod_summary$count) * 1.3), expand = c(0,0)) +
+    theme_minimal(base_size = 12)
+} else {
+  plot_stillbirth <- ggplot() + labs(title = "Stillbirths", subtitle = "No data available") + theme_void()
+}
+
+# =============================================================================
+# PLOT B: INFANTS (NEONATAL + POST-NEONATAL, 0 to <1 year)
+# =============================================================================
+# --- 3. Create the plot for Infants (Neonatal + Post-neonatal) ---
+infant_cod_summary <- decode_completed_data %>%
+  filter(age_category %in% c("Neonatal (0-27 days)", "Post-neonatal Infant (28d - <1y)")) %>%
+  count(underlying_cod_category, sort = TRUE, name = "count") %>%
+  mutate(percentage = (count / sum(count)) * 100)
+
+if (nrow(infant_cod_summary) > 0) {
+  plot_infant <- ggplot(infant_cod_summary, aes(x = reorder(underlying_cod_category, count), y = count)) +
+    geom_bar(stat = "identity", fill = "#56B4E9") + # Blue
+    geom_text(aes(label = paste0(count, " (", round(percentage, 1), "%)")), hjust = -0.1, size = 3) +
+    coord_flip() +
+    labs(title = "Infants (0 days to <1 year)", x = NULL, y = "Number of Deaths") +
+    scale_y_continuous(limits = c(0, max(infant_cod_summary$count) * 1.3), expand = c(0,0)) +
+    theme_minimal(base_size = 12)
+} else {
+  plot_infant <- ggplot() + labs(title = "Infants (0 days to <1 year)", subtitle = "No data available") + theme_void()
+}
+
+# =============================================================================
+# PLOT C: CHILDREN (1 to <5 years)
+# =============================================================================
+# --- 4. Create the plot for Children (1 to <5 years) ---
+child_cod_summary <- decode_completed_data %>%
+  filter(age_category == "Child (1-<5 years)") %>%
+  count(underlying_cod_category, sort = TRUE, name = "count") %>%
+  mutate(percentage = (count / sum(count)) * 100)
+
+if (nrow(child_cod_summary) > 0) {
+  plot_child <- ggplot(child_cod_summary, aes(x = reorder(underlying_cod_category, count), y = count)) +
+    geom_bar(stat = "identity", fill = "#009E73") + # Green
+    geom_text(aes(label = paste0(count, " (", round(percentage, 1), "%)")), hjust = -0.1, size = 3) +
+    coord_flip() +
+    labs(title = "Children (1 to <5 years)", x = NULL, y = "Number of Deaths") +
+    scale_y_continuous(limits = c(0, max(child_cod_summary$count) * 1.3), expand = c(0,0)) +
+    theme_minimal(base_size = 12)
+} else {
+  plot_child <- ggplot() + labs(title = "Children (1 to <5 years)", subtitle = "No data available") + theme_void()
+}
+
+# =============================================================================
+# COMBINE AND SAVE
+# =============================================================================
+
+# --- 5. Combine the three plots into a single figure using patchwork ---
+combined_cod_plot <- plot_stillbirth / plot_infant / plot_child +
+  plot_annotation(
+    title = "Distribution of Underlying Causes of Death by Age Group",
+    subtitle = paste("MITS-Investigated Cases with Completed DeCoDe Reviews in Bombali"),
+    caption = "Percentages are calculated within each specified age group."
+  ) &
+  theme(plot.title = element_text(size = 14, face = "bold"))
+
+# Display the final combined plot
+combined_cod_plot
+
+# --- 6. Save the final figure ---
+output_folder <- "./"
+#dir.create(output_folder, showWarnings = FALSE)
+
+ggsave(paste0(output_folder, "stratified_cause_of_death.pdf"), plot = combined_cod_plot, width = 10, height = 12)
+
+```
+
+
+
+
+#Separatiing neonate from post-neonatal
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a 4-Panel Stratified Cause of Death Plot
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(dplyr)
+library(ggplot2)
+library(forcats)
+library(patchwork)
+
+# =============================================================================
+# PART I: PREPARE THE BASE DATA
+# =============================================================================
+
+# --- 1. Filter for the Relevant Data Subset ---
+# Filter for cases with a determined cause of death.
+decode_completed_data <- my_df_real %>%
+  filter(decode_completed == "Yes" & !is.na(underlying_cod_category))
+
+total_n_decode <- nrow(decode_completed_data)
+
+total_n_decode
+# =============================================================================
+# PART II: CREATE THE FOUR SEPARATE PLOTS
+# =============================================================================
+
+# =============================================================================
+# PLOT A: STILLBIRTHS
+# =============================================================================
+# --- 2. Create the plot for Stillbirths ---
+stillbirth_cod_summary <- decode_completed_data %>%
+  filter(age_category == "Stillbirth") %>%
+  count(underlying_cod_category, sort = TRUE, name = "count") %>%
+  mutate(percentage = (count / sum(count)) * 100)
+
+if (nrow(stillbirth_cod_summary) > 0) {
+  plot_stillbirth <- ggplot(stillbirth_cod_summary, aes(x = reorder(underlying_cod_category, count), y = count)) +
+    geom_bar(stat = "identity", fill = "#E69F00") + # Orange
+    geom_text(aes(label = paste0(count, " (", round(percentage, 1), "%)")), hjust = -0.1, size = 3) +
+    coord_flip() +
+    labs(title = "Stillbirths", x = NULL, y = "Number of Deaths") +
+    scale_y_continuous(limits = c(0, max(stillbirth_cod_summary$count) * 1.3), expand = c(0,0)) +
+    theme_minimal(base_size = 12)
+} else {
+  plot_stillbirth <- ggplot() + labs(title = "Stillbirths", subtitle = "No data available") + theme_void()
+}
+
+
+
+# --- PLOT B: NEONATES (0-27 days) ---
+neonatal_cod_summary <- decode_completed_data %>%
+  filter(age_category == "Neonatal (0-27 days)") %>%
+  count(underlying_cod_category, sort = TRUE, name = "count") %>%
+  mutate(percentage = (count / sum(count)) * 100)
+
+if (nrow(neonatal_cod_summary) > 0) {
+  plot_neonatal <- ggplot(neonatal_cod_summary, aes(x = reorder(underlying_cod_category, count), y = count)) +
+    geom_bar(stat = "identity", fill = "#56B4E9") + # Blue
+    geom_text(aes(label = paste0(count, " (", round(percentage, 1), "%)")), hjust = -0.1, size = 3) +
+    coord_flip() +
+    labs(title = "Neonates (0-27 days)", x = NULL, y = "Number of Deaths") +
+    scale_y_continuous(limits = c(0, max(neonatal_cod_summary$count) * 1.3), expand = c(0,0)) +
+    theme_minimal(base_size = 12)
+} else {
+  plot_neonatal <- ggplot() + labs(title = "Neonates (0-27 days)", subtitle = "No data available") + theme_void()
+}
+
+
+# --- PLOT C: POST-NEONATAL INFANTS (28 days to <1 year) ---
+postneonatal_cod_summary <- decode_completed_data %>%
+  filter(age_category == "Post-neonatal Infant (28d - <1y)") %>%
+  count(underlying_cod_category, sort = TRUE, name = "count") %>%
+  mutate(percentage = (count / sum(count)) * 100)
+
+if (nrow(postneonatal_cod_summary) > 0) {
+  plot_postneonatal <- ggplot(postneonatal_cod_summary, aes(x = reorder(underlying_cod_category, count), y = count)) +
+    geom_bar(stat = "identity", fill = "#009E73") + # Green
+    geom_text(aes(label = paste0(count, " (", round(percentage, 1), "%)")), hjust = -0.1, size = 3) +
+    coord_flip() +
+    labs(title = "Post-neonatal Infants (28d - <1y)", x = NULL, y = "Number of Deaths") +
+    scale_y_continuous(limits = c(0, max(postneonatal_cod_summary$count) * 1.3), expand = c(0,0)) +
+    theme_minimal(base_size = 12)
+} else {
+  plot_postneonatal <- ggplot() + labs(title = "Post-neonatal Infants (28d - <1y)", subtitle = "No data available") + theme_void()
+}
+
+
+# --- PLOT D: CHILDREN (1 to <5 years) ---
+child_cod_summary <- decode_completed_data %>%
+  filter(age_category == "Child (1-<5 years)") %>%
+  count(underlying_cod_category, sort = TRUE, name = "count") %>%
+  mutate(percentage = (count / sum(count)) * 100)
+
+if (nrow(child_cod_summary) > 0) {
+  plot_child <- ggplot(child_cod_summary, aes(x = reorder(underlying_cod_category, count), y = count)) +
+    geom_bar(stat = "identity", fill = "#F0E442") + # Yellow
+    geom_text(aes(label = paste0(count, " (", round(percentage, 1), "%)")), hjust = -0.1, size = 3) +
+    coord_flip() +
+    labs(title = "Children (1 to <5 years)", x = NULL, y = "Number of Deaths") +
+    scale_y_continuous(limits = c(0, max(child_cod_summary$count) * 1.3), expand = c(0,0)) +
+    theme_minimal(base_size = 12)
+} else {
+  plot_child <- ggplot() + labs(title = "Children (1 to <5 years)", subtitle = "No data available") + theme_void()
+}
+
+# =============================================================================
+# PART III: COMBINE AND SAVE
+# =============================================================================
+
+# --- 5. Combine the FOUR plots into a single figure using patchwork ---
+# We can arrange them in a 2x2 grid to save space
+combined_cod_plot_final <- (plot_stillbirth | plot_neonatal) / (plot_postneonatal | plot_child) +
+  plot_annotation(
+    title = "Distribution of Underlying Causes of Death by Age Group",
+    subtitle =  "MITS-Investigated Cases with Completed DeCoDe Panel in Bombali",
+    caption = "Percentages are calculated within each specified age group."
+  ) &
+  theme(plot.title = element_text(size = 14, face = "bold"))
+
+# Display the final combined plot
+combined_cod_plot_final
+
+# --- 6. Save the final figure ---
+# We might need a wider format for a 2x2 grid
+ggsave("figures/stratified_cause_of_death_4panel.pdf", plot = combined_cod_plot_final, width = 14, height = 10)
+```
+
+
+
+
+
+#Time Series Plot of Mortality Counts
+## Scientific Rationale: A time series plot is the primary tool for visualizing temporal dynamics. It allows for the immediate, qualitative assessment of three key components:
+### Trend: Is there a general increase or decrease in deaths over the six-year period?
+### Seasonality: Is there a repeating, predictable pattern of peaks and troughs within each year?
+### Anomalies: Are there any unusual spikes or dips that might correspond to specific events (e.g., outbreaks, interventions, data collection issues)?
+
+```{r}
+# --- 1. Aggregate death counts by month ---
+# We use floor_date() to standardize all death dates to the 1st of their month
+monthly_death_counts <- my_df_real %>%
+  # Make sure the date column is in Date format
+  mutate(date_of_death = as.Date(date_of_death)) %>%
+  # Create the month grouping variable
+  mutate(month_start = floor_date(date_of_death, "month")) %>%
+  # Group and count
+  group_by(month_start) %>%
+  summarise(death_count = n(), .groups = 'drop')
+
+# --- 2. Create the Time Series Plot ---
+timeseries_plot = ggplot(monthly_death_counts, aes(x = month_start, y = death_count)) +
+  geom_line(color = "navy", linewidth = 0.8) +
+  geom_point(color = "navy", size = 1) +
+  # Add a smoothed trend line to help visualize the overall trend
+  geom_smooth(method = "loess", se = FALSE, color = "red", linetype = "dashed") +
+  # Format the x-axis to show years clearly
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+  labs(
+    title = "Overall Trend of Monthly Under-Five Deaths (2019-2024)",
+    caption = "Data Source: CHAMPS Sierra Leone",
+    x = "Year",
+    y = "Number of Deaths"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+timeseries_plot
+
+```
+
+
+#Save the plot
+
+```{r}
+# Save the time series plot as a PDF
+output_folder <- "figures/"
+dir.create(output_folder, showWarnings = FALSE)
+ggsave(paste0(output_folder, "monthly_death_counts.pdf"), plot = timeseries_plot, width = 10, height = 6)
+
+
+```
+
+
+
+#yearly timeseries plot
+
+
+```{r}
+library(lubridate)
+library(dplyr)
+library(ggplot2)
+
+# 1. Aggregate death counts by month
+monthly_death_counts <- my_df_real %>%
+  mutate(date_of_death = as.Date(date_of_death)) %>%
+  mutate(month_start = floor_date(date_of_death, "month"),
+         year = year(date_of_death),
+         month = month(date_of_death, label = TRUE, abbr = TRUE)) %>%
+  group_by(year, month) %>%
+  summarise(death_count = n(), .groups = 'drop')
+# 2. Plot with facets by year
+timeseries_plot_faceted <- ggplot(monthly_death_counts, aes(x = month, y = death_count, group = 1)) +
+  geom_line(color = "navy", linewidth = 0.8) +
+  geom_point(color = "navy", size = 1) +
+  geom_smooth(method = "loess", se = FALSE, color = "red", linetype = "dashed") +
+  facet_wrap(~ year, scales = "free_y") +   # separate plot for each year
+  labs(
+    subtitle = "Monthly Death Counts by Year",
+    caption = "Data Source: CHAMPS Sierra Leone",
+    x = "Month",
+    y = "Number of Deaths"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.minor = element_blank()
+  )
+
+timeseries_plot_faceted
+
+ggsave("./figures/yearly_monthly_death_timeseries.pdf", timeseries_plot_faceted, width = 22, height = 12, dpi = 300)
+
+```
+
+
+
+
+#save yearly and the time series plot
+
+
+```{r}
+
+# Combine and save
+library(patchwork)
+combined_plot <- timeseries_plot / timeseries_plot_faceted  # stacked vertically
+ggsave("./figures/monthly_death_timeseries_combined.png", combined_plot, width = 18, height = 16, dpi = 300)
+ggsave("./figures/monthly_death_timeseries_combined.pdf", combined_plot, width = 18, height = 16)
+
+
+```
+
+#save timeseries plot with label
+
+```{r}
+# =============================================================================
+# SCRIPT: Combine and Annotate Time Series Plots
+# =============================================================================
+library(patchwork)
+library(ggplot2) # Ensure ggplot2 is loaded for theme elements
+
+# --- Prerequisite: Ensure your two plot objects, 'timeseries_plot' and 
+# --- 'timeseries_plot_faceted', have been successfully created.
+
+
+# --- 1. Combine the two plots vertically ---
+# The '/' operator from patchwork stacks plots on top of each other.
+combined_plot <- timeseries_plot / timeseries_plot_faceted
+
+# --- 2. Add overall annotations and A/B tags ---
+# This is the key step to add the labels your supervisor requested.
+final_annotated_plot <- combined_plot +
+  plot_annotation(
+    title = "Temporal Patterns of Under-Five Mortality in CHAMPS Catchment Areas in Bombali District (2019-2024)",
+    tag_levels = 'A' # This automatically adds '(A)', '(B)', etc. to each sub-plot
+  ) & # The '&' operator applies the following theme modifications to EACH sub-plot
+  theme(
+    # Make the individual subtitles smaller, as the main title is now on top
+    plot.title = element_text(hjust = 0.5), # Center the main title of the top plot
+    plot.subtitle = element_text(size = 10, hjust = 0.5) 
+  )
+
+# --- 3. Display the final, annotated plot ---
+print(final_annotated_plot)
+
+
+# --- 4. Save the final annotated plot ---
+# Save as both PNG and PDF for flexibility
+ggsave(
+  "./figures/monthly_death_timeseries_combined.png", 
+  plot = final_annotated_plot, 
+  width = 10, # A more standard width
+  height = 12, # A more standard height
+  dpi = 300
+)
+
+ggsave(
+  "./figures/monthly_death_timeseries_combined.pdf", 
+  plot = final_annotated_plot, 
+  width = 10, 
+  height = 12
+)
+
+```
+
+
+
+#Time series plot year by year by age group
+
+```{r}
+library(lubridate)
+library(dplyr)
+library(ggplot2)
+
+# --- 1. Aggregate death counts by month, year, and age group ---
+monthly_age_group_counts <- my_df_real %>%
+  mutate(date_of_death = as.Date(date_of_death)) %>%
+  mutate(
+    year = year(date_of_death),
+    month = month(date_of_death, label = TRUE, abbr = TRUE)
+  ) %>%
+  group_by(year, month, age_category) %>%
+  summarise(death_count = n(), .groups = 'drop')
+
+# --- 2. Create the Time Series Plot with Year Facets ---
+monthly_death_count_age_group <- ggplot(
+  monthly_age_group_counts,
+  aes(x = month, y = death_count, color = age_category, group = age_category)
+) +
+  geom_line(size = 1.2) +
+  geom_point(size = 1.5) +
+  #geom_smooth(method = "loess", se = FALSE, linetype = "dashed") +
+  facet_wrap(~ year, scales = "free_y") +  # separate panels per year
+  labs(
+    title = "Monthly Under-Five Deaths by Age Group in Bombali (2019–2024)",
+    subtitle = "Counts per month and year, stratified by age group",
+    caption = "Data Source: CHAMPS Sierra Leone",
+    x = "Month",
+    y = "Number of Deaths",
+    color = "Age Group"
+  ) +
+  theme_minimal(base_size = 11.5) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.minor = element_blank()
+  )
+
+monthly_death_count_age_group
+
+
+```
+
+#save the timeseries per month per year by age group
+
+```{r}
+ggsave("./figures/monthly_yearly_agegroup.pdf", monthly_death_count_age_group, width = 20, height = 5, dpi = 300)
+
+```
+
+
+
+
+
+
+
+
+
+#Spatial Distribution Maps
+## Scientific Rationale: Visualizing the raw spatial distribution of mortality is fundamental to a spatio-temporal analysis. We use two complementary methods:
+
+### Point Map: This shows the precise location of every single event. It's the most granular view and can reveal fine-scale clustering or alignment with geographic features (like roads or rivers) that might be lost upon aggregation.
+###Kernel Density Estimation (KDE) Map: This method smooths the individual points to create a continuous surface of "intensity" or "density." It's superior to a simple point map for identifying broad "hotspots" because it's less cluttered and not biased by the size of plotting symbols. It answers the question: "Where is the concentration of deaths highest?"
+
+
+
+```{r}
+# --- Step 1: Load and Combine Your Cluster Shapefiles ---
+# Your excellent code for reading multiple shapefiles.
+
+folder_path <- "./Updated Cluster/"
+
+# Define common columns
+common_cols <- c("OBJECTID", "EA", "FIRST_EA_N", "SECT_NAME", "SECT_CODE", 
+                 "CHIEFDOM_C", "CHIEFDOM_N", "DCODE", "DNAME", 
+                 "REGION_COD", "REGION_NAM", "LOC_NAME", 
+                 "EACODE", "LOC_NAMEs", "Shape_Leng", "Shape_Area", "geometry")
+
+
+# List all shapefiles in the folder
+shapefiles <- list.files(folder_path, pattern = "\\.shp$", full.names = TRUE)
+
+# Read and process each shapefile
+cluster_list <- lapply(shapefiles, function(path) {
+  cluster_sf <- st_read(path, quiet = TRUE)
+  
+  # Add cluster ID from filename
+ cluster_id <- str_extract(basename(path), "\\d+")
+  cluster_sf <- cluster_sf %>%
+     dplyr::select(all_of(common_cols)) %>%
+    mutate(cluster_id = as.integer(cluster_id))
+  
+  return(cluster_sf)
+})
+
+# Combine all clusters into a single sf object
+all_clusters_raw <- bind_rows(cluster_list)
+
+
+# --- Step 2: Prepare the Main EA Boundaries Object ---
+# This is a crucial cleaning step to create our final reference map object.
+
+ea_boundaries_sf <- all_clusters_raw %>%
+  # RENAME the column containing the unique 509 EA codes to 'EA_Code' for consistency
+  # Based on your description, this is the 'EA' column.
+  rename(EA_Code = EA) %>%
+  
+  # SELECT only the columns we absolutely need for the spatial analysis
+  # This keeps the object clean and small.
+   dplyr::select(EA_Code, cluster_id, geometry) %>%
+  
+  # VALIDATE that we have 509 unique EAs
+ dplyr::distinct(EA_Code, .keep_all = TRUE)
+
+# Check our work
+print(paste("Total unique EAs loaded:", nrow(ea_boundaries_sf)))
+# This should print 509 or a number very close to it.
+
+# It's also critical to ensure the CRS is set correctly and is a PROJECTED CRS
+# for neighborhood calculations. Let's check and transform if needed.
+if (st_is_longlat(ea_boundaries_sf)) {
+  print("CRS is geographic (lat/lon). Transforming to UTM Zone 28N...")
+  ea_boundaries_sf <- st_transform(ea_boundaries_sf, crs = 32628) # EPSG for UTM 28N
+}
+print("Final CRS of the EA boundaries:")
+st_crs(ea_boundaries_sf)
+
+
+# --- Step 3: Create the Spatial Neighborhood Graph ---
+# Now this step will work because 'ea_boundaries_sf' exists.
+
+# First, find the neighbors for each EA polygon
+nb <- poly2nb(ea_boundaries_sf, queen = TRUE)
+
+# Convert the neighborhood list to a graph format that INLA can read
+nb2INLA("ea_graph.adj", nb)
+# This creates a file named 'ea_graph.adj' in your working directory.
+
+
+# And when you create your master grid, you will use the EA_Code from this object:
+all_eas <- unique(ea_boundaries_sf$EA_Code)
+#all_eas
+```
+
+
+
+##Spatial Visualization: KDE and EB-Smoothed Choropleth Maps
+#Scientific Rationale: Visualizing the spatial patterns is a core objective of your project. A simple point map is often too cluttered. A Kernel Density Estimate (KDE) reveals the raw intensity of mortality events, highlighting hotspots independent of administrative boundaries. A choropleth map of Empirical Bayes (EB)-smoothed rates complements this by showing population-adjusted risk at the EA level, correcting for the statistical instability of raw rates in small populations. Presenting both provides a comprehensive and rigorous visual assessment of spatial heterogeneity.
+
+
+
+```{r}
+# =============================================================================
+# PART I: PREPARE THE SPATIAL DATA FOR PLOTTING
+# =============================================================================
+
+# --- Assume 'my_df_real' and 'ea_boundaries_sf' are loaded ---
+
+# --- 2. Define the Target Projected CRS ---
+target_crs_utm <- 32628 # EPSG for UTM Zone 28N
+
+# --- 3. Create and Transform the Bombali Points SF object ---
+print("Preparing and transforming death location points...")
+bombali_sf_utm <- my_df_real %>%
+  filter(!is.na(geolat) & !is.na(geolong)) %>%
+  st_as_sf(coords = c("geolong", "geolat"), crs = 4326) %>%
+  st_transform(crs = target_crs_utm)
+
+# --- 4. Prepare the EA Boundaries Polygon Object ---
+print("Transforming EA boundary polygons...")
+ea_boundaries_utm <- st_transform(ea_boundaries_sf, crs = target_crs_utm)
+
+
+# =============================================================================
+# PART II: CREATE THE KERNEL DENSITY ESTIMATE (KDE) MAP
+# =============================================================================
+
+# --- 5. Extract and PREPARE the Projected Coordinates ---
+# THIS IS THE KEY FIX. We will be explicit about the column names.
+
+# st_coordinates() returns a matrix.
+coordinate_matrix <- st_coordinates(bombali_sf_utm)
+
+# Convert the matrix to a data frame and assign names immediately.
+bombali_coords_df <- data.frame(
+  X = coordinate_matrix[, 1],
+  Y = coordinate_matrix[, 2]
+)
+
+# --- Check the result of this step ---
+print("Preview of the coordinate data frame for plotting:")
+head(bombali_coords_df) # You should see columns named 'X' and 'Y' with large UTM values.
+
+```
+
+
+
+
+```{r}
+ # =============================================================================
+# PART I: PREPARE SPATIAL DATA (This part should be correct from before)
+# =============================================================================
+
+# =============================================================================
+# PART II: CALCULATE THE KERNEL DENSITY USING `spatstat`
+# =============================================================================
+
+# --- 2. Convert your sf objects to the format spatstat needs ---
+print("Preparing data for spatstat...")
+# Create the observation window from your EA boundaries
+study_area_window <- as.owin(st_union(ea_boundaries_utm))
+# Extract coordinates from your death points sf object
+bombali_coords <- st_coordinates(bombali_sf_utm)
+# Create the point pattern object (ppp)
+bombali_ppp <- ppp(x = bombali_coords[, "X"], 
+                   y = bombali_coords[, "Y"], 
+                   window = study_area_window)
+
+# --- 3. Calculate the Kernel Density ---
+# sigma is the smoothing radius in meters. 1500m = 1.5km.
+print("Calculating Kernel Density with spatstat (sigma = 1500m)...")
+kde_result <- density(bombali_ppp, sigma = 1500, eps = 100)
+# 'eps' sets the pixel size of the output grid in meters.
+
+# --- 4. Convert the spatstat result to a standard raster for plotting ---
+kde_raster <- rast(kde_result)
+
+# =============================================================================
+# PART III: PLOT THE RESULTS USING `ggplot2`
+# =============================================================================
+
+# --- 5. Generate the Final Plot ---
+print("Generating final KDE map...")
+
+kde_plot_final <- ggplot() +
+  # Layer 1: The KDE raster. We use geom_spatraster() from tidyterra.
+  geom_spatraster(data = kde_raster) +
+  
+  # Layer 2: The EA boundaries on top, with no fill, to provide context
+ # geom_sf(data = ea_boundaries_utm, fill = NA, color = "white", linewidth = 0.2, alpha = 0.5) +
+
+  # --- Aesthetics and Labels ---
+  # Use a color-blind friendly color scale for the raster fill
+  scale_fill_viridis_c(
+    name = "Mortality Intensity",
+    na.value = "transparent", # Make areas outside the study window transparent
+    option = "plasma"         # A nice color palette
+  ) +
+  
+  # Add standard map elements
+  annotation_scale(location = "bl", width_hint = 0.4, style = "ticks") +
+  annotation_north_arrow(location = "tr", which_north = "true", 
+                         style = north_arrow_fancy_orienteering) +
+  
+  # Add titles and captions
+  labs(
+    title = "Kernel Density Estimate of Under-Five Deaths",
+    subtitle = "Hotspot Areas of Mortality Intensity in the Bombali Catchment",
+    caption = "Density calculated using a 1500m Gaussian kernel. Darker areas indicate higher concentration."
+  ) +
+  
+  # Use a clean theme for maps
+  theme_void(base_size = 12)
+
+# --- Display the final, visible plot ---
+kde_plot_final
+```
+
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a Publication-Quality KDE Map using the 'rosm' package for basemaps
+# =============================================================================
+
+# =============================================================================
+# PART I: PREPARE SPATIAL DATA
+# =============================================================================
+
+print("--- Preparing Spatial Data for Plotting ---")
+
+# Define the target projected CRS for all layers
+target_crs_utm <- 32628 # UTM Zone 28N
+
+# Create and transform the Bombali death points
+bombali_sf_utm <- my_df_real %>%
+  filter(!is.na(geolat) & !is.na(geolong)) %>%
+  st_as_sf(coords = c("geolong", "geolat"), crs = 4326) %>%
+  st_transform(crs = target_crs_utm)
+
+# Transform the EA boundaries
+ea_boundaries_utm <- st_transform(ea_boundaries_sf, crs = target_crs_utm)
+
+# =============================================================================
+# PART II: CALCULATE THE KERNEL DENSITY
+# =============================================================================
+
+
+study_area_window <- as.owin(st_union(ea_boundaries_utm))
+bombali_coords <- st_coordinates(bombali_sf_utm)
+bombali_ppp <- ppp(x = bombali_coords[, "X"], y = bombali_coords[, "Y"], window = study_area_window)
+kde_result <- density(bombali_ppp, sigma = 1500, eps = 100)
+kde_raster <- rast(kde_result)
+
+# =============================================================================
+# SCRIPT: Create a Publication-Quality KDE Map (Final, Simplified Approach)
+# =============================================================================
+
+print("Generating final, simplified KDE map...")
+
+# --- 1. Get the bounding box of your study area ---
+# This is crucial for setting the plot limits manually.
+study_area_bbox <- st_bbox(ea_boundaries_utm)
+
+# --- 2. Generate the Final Plot ---
+kde_plot_final <- ggplot() +
+  
+  # --- Layer 1: The KDE Raster ---
+  # Start with the data layer.
+  geom_spatraster(data = kde_raster, aes(fill = `lyr.1`)) +
+  
+
+  # --- Aesthetics and Labels ---
+  scale_fill_gradientn(
+    name = "Mortality Intensity\n(events per m²)",
+    colors = c("#FEF0D9", "#FDCC8A", "#FC8D59", "#E34A33", "#B30000"), # A good Brewer palette
+    na.value = "transparent"
+  ) +
+  
+  # --- THIS IS THE CRITICAL PART THAT FORCES THE PLOT TO DRAW ---
+  # Explicitly tell ggplot the coordinate system and the exact limits of the plot.
+  coord_sf(
+    crs = st_crs(ea_boundaries_utm), # Use the CRS from your data
+    xlim = c(study_area_bbox["xmin"], study_area_bbox["xmax"]),
+    ylim = c(study_area_bbox["ymin"], study_area_bbox["ymax"]),
+    expand = FALSE
+  ) +
+  
+  # Add standard map elements from ggspatial
+  annotation_scale(location = "bl", width_hint = 0.4, style = "ticks") +
+  annotation_north_arrow(location = "bl", which_north = "true", 
+                         pad_x = unit(0.5, "in"), pad_y = unit(0.4, "in"),
+                         style = north_arrow_fancy_orienteering) +
+  
+  # Add titles and captions
+  labs(
+    title = "Hotspots of Under-Five Mortality in the Bombali Catchment",
+    subtitle = "Spatial intensity estimated via Kernel Density (1.5 km smoothing radius)",
+    caption = "Data source: CHAMPS Sierra Leone (2019-2024). Red areas indicate the highest concentration of deaths."
+  ) +
+  
+  # A standard theme is often better than theme_void() for debugging
+  theme_bw(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
+
+# --- Display the final plot ---
+kde_plot_final
+
+```
+
+
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create Final Publication-Quality KDE Map with Chiefdom Context (Corrected)
+# =============================================================================
+
+# =============================================================================
+# PART I: LOAD AND PREPARE SPATIAL DATA
+# =============================================================================
+
+# --- Assume 'all_clusters_raw' is your combined sf object from the 18 shapefiles ---
+
+# --- THIS IS THE KEY FIX ---
+# We create 'ea_boundaries_sf' and make sure to KEEP the 'CHIEFDOM_N' column.
+ea_boundaries_sf <- all_clusters_raw %>%
+  rename(EA_Code = EA) %>%
+  # Select the columns we need, INCLUDING CHIEFDOM_N
+   dplyr::select(EA_Code, CHIEFDOM_N, cluster_id, geometry) %>%
+  # Ensure we have one unique row per EA
+  dplyr::distinct(EA_Code, .keep_all = TRUE) %>%
+  st_make_valid()
+
+# --- Verification ---
+print("--- Column names in the corrected 'ea_boundaries_sf' ---")
+print(names(ea_boundaries_sf)) # This should now include "CHIEFDOM_N"
+
+# =============================================================================
+# PART II: PREPARE CONTEXT LAYERS (This part will now work)
+# =============================================================================
+
+# --- Assume 'ea_boundaries_utm' and 'kde_raster' are ready from previous steps ---
+# Let's ensure 'ea_boundaries_utm' is created from our newly fixed 'ea_boundaries_sf'
+target_crs_utm <- 32628
+ea_boundaries_utm <- st_transform(ea_boundaries_sf, crs = target_crs_utm)
+
+# --- 1. Dissolve EA boundaries to create Chiefdom polygons ---
+# This 'group_by(CHIEFDOM_N)' will now work because the column exists.
+chiefdom_boundaries_utm <- ea_boundaries_utm %>%
+  group_by(CHIEFDOM_N) %>%
+  summarise(geometry = st_union(geometry), .groups = 'drop')
+
+# --- 2. Calculate centroids for the chiefdoms for labeling ---
+chiefdom_labels <- chiefdom_boundaries_utm %>%
+  mutate(
+    centroid = st_centroid(geometry),
+    lon = st_coordinates(centroid)[,1],
+    lat = st_coordinates(centroid)[,2]
+  )
+
+# =============================================================================
+# PART III: PLOT THE FINAL MAP WITH ALL LAYERS (This part will now work)
+# =============================================================================
+# (The plotting code from the previous response is correct and does not need to change)
+# It uses 'chiefdom_boundaries_utm' and 'chiefdom_labels' which we have now
+# successfully created.
+
+print("Generating final map with KDE and chiefdom context...")
+study_area_bbox <- st_bbox(ea_boundaries_utm)
+
+kde_plot_with_context <- ggplot() +
+  geom_spatraster(data = kde_raster, aes(fill = `lyr.1`)) +
+  geom_sf(data = ea_boundaries_utm, fill = NA, color = "black", linewidth = 0.1, alpha = 0.3) +
+  geom_sf(data = chiefdom_boundaries_utm, fill = NA, color = "blue", linewidth = 1.2) +
+  geom_text_repel(data = chiefdom_labels, 
+            aes(x = lon, y = lat, label = str_to_title(CHIEFDOM_N)),
+            size = 2, color = "blue", fontface = "bold",
+            bg.color = "white", bg.r = 0.15) +
+  scale_fill_gradientn(
+    name = "Mortality Intensity\n(events per m²)",
+    colors = c("#FEF0D9", "#FDCC8A", "#FC8D59", "#E34A33", "#B30000"),
+    na.value = "transparent"
+  ) +
+  coord_sf(
+    crs = st_crs(ea_boundaries_utm),
+    xlim = c(study_area_bbox["xmin"], study_area_bbox["xmax"]),
+    ylim = c(study_area_bbox["ymin"], study_area_bbox["ymax"]),
+    expand = FALSE
+  ) +
+  annotation_scale(location = "bl", width_hint = 0.4, style = "ticks") +
+  annotation_north_arrow(location = "bl", which_north = "true", 
+                         pad_x = unit(0.5, "in"), pad_y = unit(0.4, "in"),
+                         style = north_arrow_fancy_orienteering) +
+  labs(
+    title = "Hotspots of Under-Five Mortality in the Bombali Catchment",
+    subtitle = "Spatial intensity estimated via Kernel Density (1.5 km smoothing radius)",
+    caption = "Data source: CHAMPS Sierra Leone (2019-2024). Bold blue lines indicate chiefdom boundaries."
+  ) +
+  theme_bw(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
+
+# --- Display the final, enhanced plot ---
+kde_plot_with_context
+```
+
+
+#Save plot
+
+```{r}
+ggsave("./kde_plot_final.pdf", plot = kde_plot_with_context, width = 8, height = 8, dpi = 300)
+```
+
+
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create Final KDE Map with Interpretable Units (deaths per km²)
+# =============================================================================
+
+# ... (All your library and data prep code from PART I & II is assumed to be correct) ...
+# You have now created 'kde_raster' where the values are in events per m².
+
+# =============================================================================
+# PART III: RESCALE RASTER AND PLOT
+# =============================================================================
+
+# --- 1. Rescale the KDE raster to events per km² ---
+print("Rescaling KDE raster to events per square kilometer...")
+# 1 km^2 = 1,000,000 m^2
+kde_raster_km2 <- kde_raster * 1000000
+
+# --- 2. Get the bounding box for plot limits ---
+study_area_bbox <- st_bbox(ea_boundaries_utm)
+
+# --- 3. Generate the Final, Enhanced Plot ---
+print("Generating final map with rescaled units...")
+
+kde_plot_final_km2 <- ggplot() +
+  
+  # Layer 1: The RESCALED KDE Raster
+  geom_spatraster(data = kde_raster_km2, aes(fill = `lyr.1`)) +
+  
+  # Layer 2: The FAINT EA boundaries
+  #geom_sf(data = ea_boundaries_utm, fill = NA, color = "black", linewidth = 0.1, alpha = 0.3) +
+  
+  # Layer 3: The BOLD Chiefdom boundaries
+  
+  #geom_sf(data = chiefdom_boundaries_utm, fill = NA, color = "blue", linewidth = 1.2) +
+  
+  # Layer 4: The Chiefdom labels
+  ggrepel::geom_text_repel(data = chiefdom_labels, 
+            aes(x = lon, y = lat, label = str_to_title(CHIEFDOM_N)),
+            size = 3, color = "blue", fontface = "bold",
+            bg.color = "white", bg.r = 0.15) +
+
+  # --- Aesthetics and Labels (with updated legend title) ---
+  scale_fill_gradientn(
+    name = "Mortality Intensity\n(events per km²)", # <-- UPDATED LABEL
+    colors = c("#FEF0D9", "#FDCC8A", "#FC8D59", "#E34A33", "#B30000"),
+    na.value = "transparent"
+  ) +
+  
+  # Manually set the coordinate limits
+  coord_sf(
+    crs = st_crs(ea_boundaries_utm),
+    xlim = c(study_area_bbox["xmin"], study_area_bbox["xmax"]),
+    ylim = c(study_area_bbox["ymin"], study_area_bbox["ymax"]),
+    expand = FALSE
+  ) +
+  
+  # Add standard map elements
+  annotation_scale(location = "bl", width_hint = 0.4, style = "ticks") +
+  annotation_north_arrow(location = "bl", which_north = "true", 
+                         pad_x = unit(0.5, "in"), pad_y = unit(0.4, "in"),
+                         style = north_arrow_fancy_orienteering) +
+  
+  # Add titles and captions
+  labs(
+    title = "Hotspots of Under-Five Mortality in the Bombali Catchment",
+    subtitle = "Spatial intensity estimated via Kernel Density (1.5 km smoothing radius)",
+    caption = "Red areas indicate the highest concentration of deaths."
+  ) +
+  
+  theme_bw(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
+
+# --- Display the final, enhanced plot ---
+kde_plot_final_km2
+
+ggsave("./figures/kde_plot_final3.pdf", plot = kde_plot_final_km2, width = 8, height = 8, dpi = 300)
+
+```
+
+
+#Scott rule kde
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create Final KDE Map using a Data-Driven Bandwidth (Scott's Rule)
+# =============================================================================
+
+# --- Load all necessary libraries ---
+library(sf)
+library(spatstat)
+library(terra)
+library(tidyterra)
+library(ggplot2)
+library(ggspatial)
+library(ggrepel)
+library(stringr)
+
+
+# =============================================================================
+# PART II: CALCULATE KERNEL DENSITY WITH SCOTT'S RULE
+# =============================================================================
+print("--- Preparing data and calculating bandwidth with Scott's rule ---")
+
+# --- 1. Convert sf objects to the format spatstat needs ---
+study_area_window <- as.owin(st_union(ea_boundaries_utm))
+bombali_coords <- st_coordinates(bombali_sf_utm)
+bombali_ppp <- ppp(
+  x = bombali_coords[, "X"], 
+  y = bombali_coords[, "Y"], 
+  window = study_area_window
+)
+
+# --- 2. THIS IS THE KEY FIX: Calculate the bandwidth (h) using Scott's rule ---
+h_scott <- bw.scott(bombali_ppp) 
+# We'll also create a rounded version in kilometers for the plot title
+h_scott_km <- round(h_scott / 1000, 2)
+print(paste("Calculated bandwidth (h) using Scott's rule:", round(h_scott, 2), "meters"))
+
+
+# --- 3. Calculate the Kernel Density using the data-driven bandwidth ---
+print("Calculating Kernel Density with spatstat...")
+kde_result <- density(bombali_ppp, sigma = h_scott, eps = 100)
+
+# --- 4. Convert the spatstat result to a standard raster for plotting ---
+kde_raster <- rast(kde_result)
+
+
+# =============================================================================
+# PART III: RESCALE RASTER AND PLOT
+# =============================================================================
+print("Rescaling KDE raster and generating final map...")
+
+# --- 5. Rescale to events per km² ---
+kde_raster_km2 <- kde_raster * 1000000
+
+# --- 6. Get the bounding box for plot limits ---
+study_area_bbox <- st_bbox(ea_boundaries_utm)
+
+# --- 7. Generate the Final, Enhanced Plot ---
+kde_plot_final_km2 <- ggplot() +
+  geom_spatraster(data = kde_raster_km2, aes(fill = `lyr.1`)) +
+  # geom_sf(data = chiefdom_boundaries_utm, fill = NA, color = "blue", linewidth = 1.2) + # Optional
+  ggrepel::geom_text_repel(
+    data = chiefdom_labels, 
+    aes(x = lon, y = lat, label = str_to_title(CHIEFDOM_N)),
+    size = 3, color = "blue", fontface = "bold",
+    bg.color = "white", bg.r = 0.15
+  ) +
+  scale_fill_gradientn(
+    name = "Mortality Intensity\n(events per km²)",
+    colors = c("#FEF0D9", "#FDCC8A", "#FC8D59", "#E34A33", "#B30000"),
+    na.value = "transparent"
+  ) +
+  coord_sf(
+    crs = st_crs(ea_boundaries_utm),
+    xlim = c(study_area_bbox["xmin"], study_area_bbox["xmax"]),
+    ylim = c(study_area_bbox["ymin"], study_area_bbox["ymax"]),
+    expand = FALSE
+  ) +
+  annotation_scale(location = "bl", width_hint = 0.4, style = "ticks") +
+  annotation_north_arrow(
+    location = "bl", which_north = "true", 
+    pad_x = unit(0.5, "in"), pad_y = unit(0.4, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  
+  # --- KEY FIX 2: Update the subtitle to be dynamic ---
+  labs(
+    title = "Hotspots of Under-Five Mortality in the Bombali Catchment",
+    subtitle = paste("Spatial intensity estimated via Kernel Density (Scott's rule bandwidth: ", h_scott_km, " km)", sep=""),
+    caption = "Red areas indicate the highest concentration of deaths."
+  ) +
+  
+  theme_bw(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
+
+# --- Display and save the final plot ---
+print(kde_plot_final_km2)
+
+ggsave(
+  "./figures/kde_plot_final_scotts_rule.pdf",
+  plot = kde_plot_final_km2,
+  width = 8, height = 8, dpi = 300
+)
+```
+
+
+
+
+
+```{r, fig.height=16cm, fig.width=15cm}
+# =============================================================================
+# PART I: PREPARE THE DATA 
+# =============================================================================
+
+# --- 1. Aggregate your panel data to the EA level ---
+final_analytical_dataset = read.csv("./processed_data/final_analytical_dataset.csv")
+ea_summary_data <- final_analytical_dataset %>%
+  group_by(EA_Code) %>%
+  summarise(
+    total_death_count = sum(death_count, na.rm = TRUE),
+    total_pop_person_months = sum(u5_pop, na.rm = TRUE),
+     village_name = first(village_name) # Keep the first instance of the village name for each EA
+  ) %>%
+  mutate(EA_Code = as.character(EA_Code))
+
+# --- 2. Create the final map data object by joining to the shapefile ---
+ea_map_data <- ea_boundaries_sf %>%
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  left_join(ea_summary_data, by = "EA_Code") %>%
+  mutate(
+    total_death_count = ifelse(is.na(total_death_count), 0, total_death_count),
+    total_pop_person_months = ifelse(is.na(total_pop_person_months), 0, total_pop_person_months)
+  )
+
+#View(ea_summary_data)
+# =============================================================================
+# PART II: CREATE NEIGHBORS AND SMOOTH WITH INLA (NEW METHOD)
+# =============================================================================
+
+# --- 3. Create the Spatial Adjacency Graph for INLA ---
+# This step is similar to before, but we create the graph file directly.
+nb <- poly2nb(ea_map_data, queen = TRUE)
+nb2INLA("ea_graph.adj", nb)
+ea_adj_graph <- inla.read.graph(filename = "ea_graph.adj")
+
+# --- 4. Prepare data for the INLA model ---
+# INLA needs a numeric ID for the spatial effect.
+inla_data <- ea_map_data %>%
+  mutate(
+    # Create a numeric ID from 1 to 509
+    area_id = 1:n(),
+    # Handle zero population for the offset
+    safe_pop = ifelse(total_pop_person_months == 0, 1e-6, total_pop_person_months)
+  )
+
+# --- 5. Define and Fit the Bayesian Smoothing Model ---
+# This is a simple intercept-only model with a spatial random effect (BYM2).
+# It models the counts with the population as an offset.
+# The 'fitted.values' will be the smoothed rates.
+var(inla_data$total_death_count) 
+mean(inla_data$total_death_count)
+# Check for overdispersion first
+if (var(inla_data$total_death_count) > mean(inla_data$total_death_count)) {
+  model_family <- "nbinomial"
+  print("Overdispersion detected. Using Negative Binomial family.")
+} else {
+  model_family <- "poisson"
+  print("No overdispersion detected. Using Poisson family.")
+}
+
+formula_smooth <- total_death_count ~ f(area_id, model = "bym2", graph = ea_adj_graph)
+
+smoothing_model <- inla(
+  formula = formula_smooth,
+  family = model_family,
+  data = inla_data,
+  E = safe_pop, # This is how you specify the offset (Expected cases) in INLA
+  control.predictor = list(compute = TRUE)
+)
+
+# --- 6. Extract the Smoothed Rates ---
+# The 'fitted.values' from the model are the smoothed rates (deaths per person-month).
+inla_data$inla_smoothed_rate <- smoothing_model$summary.fitted.values$mean
+
+# =============================================================================
+# PART III: CREATE THE FINAL PLOT
+# =============================================================================
+
+choropleth_plot_inla <- ggplot(data = inla_data) +
+  geom_sf(aes(fill = inla_smoothed_rate * 1000), color = "white", linewidth = 0.1) +
+  scale_fill_viridis_c(name = "Smoothed U5MR\n(per 1000 p-months)", option = "plasma") +
+  labs(title = "B) Bayesian Smoothed U5MR by EA") +
+  theme_void()
+
+# --- Display the plot ---
+choropleth_plot_inla
+
+
+```
+
+
+
+
+
+```{r, fig.height=16cm, fig.width=15cm}
+
+# =============================================================================
+# PART III: CREATE THE ENHANCED PLOT
+# =============================================================================
+
+# --- 7. Get a Basemap for Context ---
+# We will use the 'rosm' package for a simple and robust basemap.
+
+
+# The ggplot() call will automatically fetch the right basemap tiles based on the
+# coordinate system of the 'inla_data' object.
+
+# --- 8. Generate the Final, Enhanced Plot ---
+print("Generating final, enhanced choropleth map...")
+
+choropleth_plot_enhanced <- ggplot(data = inla_data) +
+  
+
+  # --- Layer 2: The Smoothed Rate Polygons ---
+  # We plot the EAs on top of the basemap.
+  geom_sf(
+    aes(fill = inla_smoothed_rate * 1000), 
+    color = "white", # A white border helps distinguish dense EAs
+    linewidth = 0.1
+  ) +
+  
+
+  # --- Aesthetics and Labels (Refined) ---
+  # Use a sequential ColorBrewer palette that is intuitive for risk (low to high).
+  scale_fill_distiller(
+    name = "Smoothed U5MR\n(per 1000 p-months)",
+    palette = "YlOrRd", # Yellow -> Orange -> Red
+    direction = 1 # Make sure light colors are low, dark are high
+  ) +
+  
+  # Add standard map elements
+  annotation_scale(location = "bl", width_hint = 0.4, style = "ticks") +
+  annotation_north_arrow(location = "tr", which_north = "true", 
+                         style = north_arrow_fancy_orienteering) +
+  
+  # Add more descriptive titles and captions
+  labs(
+    title = "Spatially Smoothed Under-Five Mortality Risk",
+    subtitle = "Posterior mean rate from Bayesian hierarchical model, Bombali Catchment (2019-2024)",
+    caption = "Data Source: CHAMPS Sierra Leone"
+  ) +
+  
+  # Use a clean theme
+  theme_void(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 16),
+    plot.subtitle = element_text(hjust = 0.5, size = 10),
+    legend.position = "right"
+  )
+
+# --- Display the final, enhanced plot ---
+choropleth_plot_enhanced
+
+
+```
+
+
+```{r}
+ggsave("./figures/choropleth_plot.pdf", plot = choropleth_plot_enhanced, width = 8, height = 8, dpi = 300)
+```
+
+
+
+
+
+
+
+
+
+
+#Empirical bayes choropleth map
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create an EB-Smoothed Choropleth Map
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(sf)
+library(dplyr)
+library(spdep)     
+library(ggplot2)
+library(ggspatial)
+
+# =============================================================================
+# PART I: PREPARE THE AGGREGATED DATA
+# =============================================================================
+
+# --- 1. Aggregate your panel data to the EA level ---
+ea_summary_data <- final_analytical_dataset %>%
+  group_by(EA_Code) %>%
+  summarise(
+    total_death_count = sum(death_count, na.rm = TRUE),
+    total_pop_person_months = sum(u5_pop, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# --- 2. Join with the shapefile ---
+ea_map_data_for_eb <- ea_boundaries_sf %>%
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  left_join(
+    ea_summary_data %>% mutate(EA_Code = as.character(EA_Code)),
+    by = "EA_Code"
+  ) %>%
+  mutate(
+    total_death_count = ifelse(is.na(total_death_count), 0, total_death_count),
+    total_pop_person_months = ifelse(is.na(total_pop_person_months), 0, total_pop_person_months),
+    safe_pop = ifelse(total_pop_person_months <= 0, 1e-6, total_pop_person_months)
+  )
+
+# =============================================================================
+# PART II: PERFORM EMPIRICAL BAYES SMOOTHING 
+# =============================================================================
+print("--- Performing Empirical Bayes Smoothing  ---")
+
+# Ensure that the EA data is in the correct order
+ea_map_data_for_eb <- ea_map_data_for_eb %>%
+  arrange(EA_Code)
+
+# Create the neighbors list
+nb <- poly2nb(st_geometry(ea_map_data_for_eb), queen = TRUE)
+lw <- nb2listw(nb, style = "W", zero.policy = TRUE)
+
+# Extract numeric vectors
+n_vec <- as.numeric(ea_map_data_for_eb$total_death_count)
+x_vec <- as.numeric(ea_map_data_for_eb$safe_pop)
+
+# Run Empirical Bayes smoothing
+eb_results <- EBlocal(
+  ri = n_vec,
+  ni = x_vec,
+  nb = nb,
+  zero.policy = TRUE
+)
+
+# Add smoothed estimates to the data
+ea_map_data_for_eb$eb_rate <- eb_results$est
+ea_map_data_for_eb$eb_rate[ea_map_data_for_eb$total_pop_person_months == 0] <- 0
+
+# Convert the EB rate to per 1000 p-months
+ea_map_data_for_eb <- ea_map_data_for_eb %>%
+  mutate(eb_rate = eb_rate * 1000) # Convert to per 1000 p-months
+
+# =============================================================================
+# PART III: CREATE THE FINAL PLOT
+# =============================================================================
+
+choropleth_plot_eb <- ggplot(data = ea_map_data_for_eb) +
+  geom_sf(aes(fill = eb_rate), color = "white", linewidth = 0.1) +
+  scale_fill_distiller(
+    name = "EB-Smoothed U5MR\n(per 1000 p-months)",
+    palette = "YlOrRd",
+    direction = 1
+  ) +
+  labs(
+    title = "Empirical Bayes Smoothed Under-Five Mortality Rate",
+    caption = "Data aggregated over 2019-2024"
+  ) +
+  ggspatial::annotation_scale(location = "bl") +
+  ggspatial::annotation_north_arrow(location = "tr",
+                                    style = ggspatial::north_arrow_fancy_orienteering) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    legend.position = "right"
+  )
+
+# --- Display the plot ---
+print(choropleth_plot_eb)
+
+```
+
+
+#Save my eb smoothing plot
+
+```{r}
+ggsave("./figures/EB_choropleth_plot.pdf", plot = choropleth_plot_eb, width = 8, height = 8, dpi = 300)
+```
+
+
+
+#Combined KDE and EB
+
+```{r}
+# =============================================================================
+# SCRIPT: Combine KDE and EB Smoothed Maps using patchwork
+# =============================================================================
+library(patchwork)
+library(ggplot2)
+
+# --- Ensure your two plot objects exist in the environment ---
+# kde_plot_final_km2
+# choropleth_plot_eb
+
+
+# --- Step 1: Combine the two plots side-by-side ---
+# The '+' operator from patchwork places plots next to each other.
+combined_map <- kde_plot_final_km2 + choropleth_plot_eb
+
+# --- Step 2: Add overall annotations and consistent tagging ---
+# plot_annotation() adds elements to the entire combined image.
+# We will use tags like "(A)" and "(B)" for easy reference in your thesis text.
+final_combined_plotEBKDE <- combined_map +
+  plot_annotation(
+    title = "Comparative Spatial Analysis of Under-Five Mortality Hotspots",
+    subtitle = "Bombali District, Sierra Leone (2019-2024)",
+    caption = "Source: CHAMPS Sierra Leone",
+    tag_levels = 'A' # Automatically labels plots as (A), (B), etc.
+  ) & # The '&' applies the theme to EACH individual plot
+  theme(
+    # Make individual plot titles smaller to give prominence to the main title
+    plot.title = element_text(size = 11, face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(size = 9, hjust = 0.5),
+    plot.caption = element_text(size = 8)
+  )
+
+# --- Display the final combined plot ---
+print(final_combined_plotEBKDE)
+
+
+# --- Step 3: Save the combined plot as a high-resolution file ---
+# We need a wider layout to accommodate two maps side-by-side.
+ggsave(
+  filename = "figures/combined_kde_eb_map.pdf",
+  plot = final_combined_plotEBKDE,
+  width = 12, # Increase width
+  height = 7, # Adjust height as needed
+  dpi = 300   # High resolution for publication/thesis
+)
+
+print("--- Combined map saved successfully to figures/combined_kde_eb_map.pdf ---")
+```
+
+#saving with label
+
+
+```{r}
+# Alternative Method - Modify labs in the original plots to have NO title
+# labs(title = NULL)
+
+# Then use this patchwork code:
+final_combined_plotEBKDElabel <- (kde_plot_final_km2 + choropleth_plot_eb) +
+  plot_annotation(
+    title = "Comparative Spatial Analysis of Under-Five Mortality",
+    subtitle = "Bombali District, Sierra Leone (2019-2024)",
+    caption = "Source: CHAMPS Sierra Leone. Panel A shows event concentration; Panel B shows population-adjusted risk.",
+    tag_levels = 'A' # This will add (A) and (B) automatically
+  )
+
+
+
+ggsave(
+  filename = "figures/combined_kde_eb_map2.pdf",
+  plot = final_combined_plotEBKDElabel,
+  width = 12, # Increase width
+  height = 7, # Adjust height as needed
+  dpi = 300   # High resolution for publication/thesis
+)
+
+```
+
+
+
+
+
+
+#see the top 5 highest risk EAs
+
+
+```{r}
+# Find top 5 highest risk EAs
+top_eas <- ea_map_data_for_eb %>%
+  arrange(desc(eb_rate)) %>%
+  select(EA_Code, CHIEFDOM_N, eb_rate) %>%
+  head(10)
+
+# Convert rate to per 1000 p-months
+top_eas <- top_eas %>%
+  mutate(eb_rate_per1000 = eb_rate * 1000)
+
+print(top_eas)
+
+```
+
+
+
+
+
+
+
+
+#Interactive map of EB smoothing choropleth map
+
+```{r}
+# =============================================================================
+# INTERACTIVE LEAFLET MAP: Top 10 High-Risk EAs Highlighted
+# =============================================================================
+
+library(sf)
+library(dplyr)
+library(leaflet)
+library(RColorBrewer)
+
+# --- Ensure ea_map_data_for_eb has EB-smoothed rates and Chiefdom ---
+# Top 10 high-risk EAs
+top_n <- 10
+top_eas <- ea_map_data_for_eb %>%
+  arrange(desc(eb_rate)) %>%
+  slice(1:top_n)
+
+# Create color palette for all EAs
+pal <- colorNumeric(
+  palette = "YlOrRd",
+  domain = ea_map_data_for_eb$eb_rate
+)
+
+# Interactive leaflet map
+leaflet(ea_map_data_for_eb) %>%
+  addProviderTiles(providers$CartoDB.Positron) %>%
+  
+  # All EAs
+  addPolygons(
+    fillColor = ~pal(eb_rate),
+    weight = 0.3,
+    opacity = 1,
+    color = "white",
+    dashArray = "3",
+    fillOpacity = 0.7,
+    highlightOptions = highlightOptions(
+      weight = 2,
+      color = "#666",
+      dashArray = "",
+      fillOpacity = 0.9,
+      bringToFront = TRUE
+    ),
+    label = ~paste0(
+      "EA: ", EA_Code, "<br>",
+      "Chiefdom: ", CHIEFDOM_N, "<br>",
+      "EB-Smoothed U5MR: ", round(eb_rate, 2), " per 1000 p-months"
+    ),
+    labelOptions = labelOptions(
+      style = list("font-weight" = "normal", padding = "3px 8px"),
+      textsize = "13px",
+      direction = "auto"
+    )
+  ) %>%
+  
+  # Highlight Top 10 High-Risk EAs
+  addPolygons(
+    data = top_eas,
+    fillColor = "red",
+    weight = 1,
+    color = "black",
+    fillOpacity = 0.9,
+    dashArray = "",
+    label = ~paste0(
+      "🔥 HIGH-RISK EA<br>",
+      "EA: ", EA_Code, "<br>",
+      "Chiefdom: ", CHIEFDOM_N, "<br>",
+      "EB-Smoothed U5MR: ", round(eb_rate, 2), " per 1000 p-months"
+    ),
+    labelOptions = labelOptions(
+      style = list("font-weight" = "bold", padding = "3px 8px"),
+      textsize = "13px",
+      direction = "auto"
+    )
+  ) %>%
+  
+  addLegend(
+    pal = pal,
+    values = ~eb_rate,
+    opacity = 0.8,
+    title = "EB-Smoothed U5MR<br>(per 1000 p-months)",
+    position = "bottomright"
+  )
+
+
+```
+
+
+
+
+
+
+
+
+
+#Create Interactive Smoothed Risk Map with Village Names
+
+```{r}
+# =============================================================================
+# SCRIPT: Create Interactive Smoothed Risk Map with Village Names
+# =============================================================================
+
+# --- Load necessary libraries ---
+
+
+
+# =============================================================================
+# PART I: PREPARE THE AGGREGATE DATA (WITH VILLAGE NAME)
+# =============================================================================
+
+# --- 1. Aggregate your panel data to the EA level ---
+# We start with 'final_analytical_dataset' which has EA_Code, death_count, u5_pop, and village_name
+ea_summary_data <- final_analytical_dataset %>%
+  group_by(EA_Code) %>%
+  summarise(
+    # Summarize the numeric data
+    total_death_count = sum(death_count, na.rm = TRUE),
+    total_pop_person_months = sum(u5_pop, na.rm = TRUE),
+    # THIS IS THE KEY: Keep the first instance of the village name for each EA
+    village_name = first(village_name) 
+  ) %>%
+  mutate(EA_Code = as.character(EA_Code))
+
+# --- 2. Create the final map data object by joining to the shapefile ---
+# This object will now contain the village_name
+ea_map_data <- ea_boundaries_sf %>%
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  left_join(ea_summary_data, by = "EA_Code") %>%
+  mutate(
+    total_death_count = ifelse(is.na(total_death_count), 0, total_death_count),
+    total_pop_person_months = ifelse(is.na(total_pop_person_months), 0, total_pop_person_months)
+  )
+
+# =============================================================================
+# PART II: CREATE NEIGHBORS AND SMOOTH WITH INLA
+# =============================================================================
+# (This part of the code remains the same)
+
+nb <- poly2nb(ea_map_data, queen = TRUE)
+nb2INLA("ea_graph.adj", nb)
+ea_adj_graph <- inla.read.graph(filename = "ea_graph.adj")
+
+inla_data <- ea_map_data %>%
+  mutate(
+    area_id = 1:n(),
+    safe_pop = ifelse(total_pop_person_months == 0, 1e-6, total_pop_person_months)
+  )
+
+# (Assuming 'model_family' is set to "nbinomial" or "poisson")
+formula_smooth <- total_death_count ~ f(area_id, model = "bym2", graph = ea_adj_graph)
+smoothing_model <- inla(
+  formula = formula_smooth,
+  family = model_family,
+  data = inla_data,
+  E = safe_pop,
+  control.predictor = list(compute = TRUE)
+)
+
+inla_data$inla_smoothed_rate <- smoothing_model$summary.fitted.values$mean
+
+# =============================================================================
+# PART III: CREATE AN INTERACTIVE MAP WITH LEAFLET (NOW WITH VILLAGE NAME)
+# =============================================================================
+
+# --- 1. Prepare the data for Leaflet ---
+# The 'inla_data' object now contains the village_name column, so this is correct.
+inla_data_wgs84 <- st_transform(inla_data, crs = 4326)
+
+# --- 2. Create a Color Palette ---
+pal <- colorNumeric(
+  palette = "plasma",
+  domain = inla_data_wgs84$inla_smoothed_rate * 1000
+)
+
+# --- 3. Create Pop-up Labels (using the correct 'village_name' column) ---
+# THIS IS THE FIX
+popup_labels <- paste(
+  "<strong>Village/EA Name:</strong>", inla_data_wgs84$village_name, "<br>",
+  "<strong>EA Code:</strong>", inla_data_wgs84$EA_Code, "<br>",
+  "<strong>Smoothed U5MR:</strong>", round(inla_data_wgs84$inla_smoothed_rate * 1000, 2), "<br>",
+  "<strong>Total Deaths (2019-2024):</strong>", inla_data_wgs84$total_death_count, "<br>",
+  "<strong>Total Pop (Person-Months):</strong>", round(inla_data_wgs84$total_pop_person_months)
+) %>% lapply(htmltools::HTML)
+
+
+# --- 4. Build the Interactive Leaflet Map ---
+# The rest of this code is correct and will now work.
+interactive_map_with_names <- leaflet(data = inla_data_wgs84) %>%
+  addProviderTiles(providers$CartoDB.Positron) %>%
+  addPolygons(
+    fillColor = ~pal(inla_smoothed_rate * 1000),
+    fillOpacity = 0.7,
+    weight = 1,
+    color = "white",
+    highlightOptions = highlightOptions(weight = 3, color = "#666", bringToFront = TRUE),
+    label = popup_labels,
+    labelOptions = labelOptions(style = list("font-weight" = "normal", padding = "3px 8px"), textsize = "15px")
+  ) %>%
+  addLegend(
+    pal = pal, 
+    values = ~inla_smoothed_rate * 1000, 
+    title = "Smoothed U5MR<br>(per 1000 p-months)",
+    position = "bottomright"
+  )
+
+# --- 5. Display the Interactive Map ---
+interactive_map_with_names
+```
+
+
+
+## Spatial Cluster Analysis
+
+```{r}
+# =============================================================================
+# SCRIPT: Perform Formal Spatial Cluster Analysis
+# =============================================================================
+
+# =============================================================================
+# PART I: PREPARE THE AGGREGATED DATA (Prerequisite)
+# =============================================================================
+# This part creates the data frame with one row per EA.
+# We will use the Bayesian smoothed rate for a more stable analysis.
+
+print("--- Preparing the final data object for cluster analysis... ---")
+
+# --- 1. Aggregate your panel data to get total deaths and population ---
+ea_summary_stats <- final_analytical_dataset %>%
+  group_by(EA_Code) %>%
+  summarise(
+    total_death_count = sum(death_count, na.rm = TRUE),
+    total_pop_person_months = sum(u5_pop, na.rm = TRUE)
+  ) %>%
+  mutate(EA_Code = as.character(EA_Code))
+
+# --- 2. Get the smoothed rates from your 'inla_data' object ---
+smoothed_rates <- inla_data %>%
+  st_drop_geometry() %>%
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  select(EA_Code, eb_rate = inla_smoothed_rate)
+
+# --- 3. THIS IS THE KEY FIX: Build the final object from 'all_clusters_raw' ---
+# 'all_clusters_raw' contains ALL the original attribute columns.
+ea_map_for_clustering <- all_clusters_raw %>%
+  # First, rename the EA identifier for consistency
+  rename(EA_Code = EA) %>%
+  
+  # --- EXPLICITLY USE DPLYR::DISTINCT ---
+  # This tells R to use the powerful version of distinct() from the dplyr package,
+  # which understands the .keep_all argument. This solves the error.
+  dplyr::distinct(EA_Code, .keep_all = TRUE) %>%
+  
+  # Select only the columns we need for the cluster analysis and popups
+  select(EA_Code, FIRST_EA_N, CHIEFDOM_N, geometry) %>%
+  # Ensure the EA_Code is a character for joining
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  # Now, join the aggregated and smoothed data
+  left_join(ea_summary_stats, by = "EA_Code") %>%
+  left_join(smoothed_rates, by = "EA_Code") %>%
+  # Clean up any NAs that might result from the joins
+  mutate(across(c(total_death_count, total_pop_person_months), ~ifelse(is.na(.), 0, .))) %>%
+  # Final cleaning step for any geometry issues
+  st_make_valid()
+
+# --- VERIFICATION ---
+print("--- Column names in the corrected 'ea_map_for_clustering' ---")
+print(names(ea_map_for_clustering))
+
+
+# =============================================================================
+# PART II: GLOBAL SPATIAL AUTOCORRELATION (MORAN'S I)
+# =============================================================================
+# Rationale: To test the global null hypothesis of Complete Spatial Randomness (CSR).
+
+print("--- Running Global Moran's I Test ---")
+moran_test_result <- moran.test(ea_map_for_clustering$eb_rate, 
+                                lw, 
+                                zero.policy = TRUE,
+                                na.action = na.omit)
+
+# Print the full result
+print(moran_test_result)
+```
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Perform a Robust Global Spatial Autocorrelation Analysis
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(sf)
+library(dplyr)
+library(spdep)
+library(ggplot2)
+
+# =============================================================================
+# PART I: PREPARE THE DATA (This part is correct from your script)
+# =============================================================================
+
+ea_map_for_clustering_utm <- st_transform(ea_map_for_clustering, crs = 32628)
+
+# =============================================================================
+# PART II: CONTIGUITY-BASED MORAN'S I (Your Primary Result)
+# =============================================================================
+print("--- Running Contiguity-Based Global Moran's I Test ---")
+
+# Create the spatial weights matrix based on Queen contiguity
+nb_queen <- poly2nb(ea_map_for_clustering_utm, queen = TRUE)
+lw_queen <- nb2listw(nb_queen, style = "W", zero.policy = TRUE)
+
+# Run the Moran's I test
+moran_contiguity_result <- moran.test(ea_map_for_clustering_utm$eb_rate,
+                                      lw_queen,
+                                      zero.policy = TRUE,
+                                      na.action = na.omit)
+
+print(moran_contiguity_result)
+
+
+# =============================================================================
+# PART III: DISTANCE-BASED MORAN'S I CORRELOGRAM (Corrected)
+# =============================================================================
+print("--- Running Distance-Based Moran's I Correlogram ---")
+
+# --- 1. Get the coordinates of the EA centroids ---
+coords <- st_coordinates(st_centroid(ea_map_for_clustering_utm))
+
+# --- 2. THIS IS THE KEY FIX: Create the neighbor list FIRST ---
+# 'dnearneigh' creates a neighbors list where neighbors are defined as being
+# within a certain distance band. Here, 0 to Inf means all points are neighbors.
+all_neighbors_list <- dnearneigh(coords, 0, Inf)
+
+# --- 3. Now, calculate the maximum distance using the created object ---
+# This will work because nbdists() now receives the correct arguments.
+max_dist <- max(unlist(nbdists(all_neighbors_list, coords)))
+print(paste("Maximum distance between EA centroids:", round(max_dist), "meters"))
+
+print("--- Manually calculating Moran's I for distance bands ---")
+
+# --- 1. Define your distance bands in meters ---
+# Based on your max distance of 26015m, let's create 5 bands.
+# Each band will be approximately 5.2 km wide.
+distance_breaks <- seq(0, 26015, length.out = 6)
+print("Distance Breaks (meters):")
+print(distance_breaks)
+
+# --- 2. Create an empty list to store the results ---
+manual_correlogram_results <- list()
+
+# --- 3. Loop through each distance band ---
+for (i in 1:(length(distance_breaks) - 1)) {
+  
+  # Get the lower and upper bounds for the current distance band
+  d_low <- distance_breaks[i]
+  d_high <- distance_breaks[i+1]
+  
+  # --- a. Create a neighbor list ONLY for this distance band ---
+  # 'dnearneigh' finds neighbors between d_low and d_high.
+  nb_band <- dnearneigh(coords, d_low, d_high)
+  
+  # --- b. Create the corresponding spatial weights object ---
+  # We use style "B" for binary weights (neighbor or not) for this test.
+  lw_band <- nb2listw(nb_band, style = "B", zero.policy = TRUE)
+  
+  # --- c. Run Moran's I test for this specific band ---
+  moran_result_band <- moran.test(
+    x = ea_map_for_clustering_utm$eb_rate,
+    listw = lw_band,
+    zero.policy = TRUE,
+    na.action = na.omit
+  )
+  
+  # --- d. Store the key results ---
+  manual_correlogram_results[[i]] <- data.frame(
+    distance_band_upper = d_high,
+    moran_I = moran_result_band$estimate[1],
+    p_value = moran_result_band$p.value
+  )
+  
+  print(paste("Band", i, "(", round(d_low), "-", round(d_high), "m ): Moran's I =", 
+              round(moran_result_band$estimate[1], 3), 
+              ", p-value =", round(moran_result_band$p.value, 4)))
+}
+
+# --- 4. Combine the results into a single data frame ---
+correlogram_df_manual <- bind_rows(manual_correlogram_results)
+
+# =============================================================================
+# PART III: CREATE A PUBLICATION-QUALITY PLOT
+# =============================================================================
+
+correlogram_plot_final <- ggplot(correlogram_df_manual, aes(x = distance_band_upper, y = moran_I)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line(color = "navy", linewidth = 1) +
+  geom_point(
+    aes(color = p_value <= 0.05), # Color the points by significance
+    size = 4
+  ) +
+  scale_color_manual(
+    name = "Significance",
+    values = c("TRUE" = "red", "FALSE" = "navy"),
+    labels = c("Not Significant (p > 0.05)", "Significant (p <= 0.05)")
+  ) +
+  labs(
+    title = "Moran's I Correlogram of Smoothed U5MR",
+    subtitle = "Spatial autocorrelation as a function of distance",
+    x = "Distance (meters)",
+    y = "Moran's I Statistic"
+  ) +
+  theme_bw(base_size = 14) +
+  theme(legend.position = "bottom")
+
+print(correlogram_plot_final)
+
+
+
+
+
+```
+
+
+
+
+```{r}
+correlogram_df_manual
+```
+
+
+
+
+
+## Moran's I Table
+
+```{r}
+# --- Prerequisite: Your 'manual_correlogram_results' list of data frames ---
+# Let's combine it into a single data frame first.
+correlogram_df_manual <- bind_rows(manual_correlogram_results)
+
+# =============================================================================
+# SCRIPT: Create Table from MANUAL Correlogram Results
+# =============================================================================
+
+# --- 1. Start with your data frame ---
+correlogram_table_df <- correlogram_df_manual %>%
+  
+  # --- 2. Create the 'Distance Band' column ---
+  mutate(
+    `Distance Lower Bound (m)` = lag(distance_band_upper, default = 0),
+    `Distance Band (km)` = paste(
+      round(`Distance Lower Bound (m)` / 1000, 1),
+      "-",
+      round(distance_band_upper / 1000, 1)
+    )
+  ) %>%
+
+  # --- 3. Rename existing columns and calculate Z-score ---
+  rename(`Observed Moran's I` = moran_I) %>%
+  mutate(
+    # The expected Moran's I for any band is always -1/(n-1)
+    `Expected Moran's I` = -1 / (nrow(ea_map_for_clustering) - 1),
+    # The Z-score can be approximated from the p-value
+    `Z-score` = qnorm(1 - p_value / 2),
+    # Format the p-value
+    `P-value` = ifelse(p_value < 0.001, "< 0.001", round(p_value, 3))
+  ) %>%
+
+  # --- 4. Select and reorder the final columns ---
+  select(
+    `Distance Band (km)`,
+    `Observed Moran's I`,
+    `Expected Moran's I`,
+    `Z-score`,
+    `P-value`
+  ) %>%
+  
+  # --- 5. Round numeric columns for presentation ---
+  mutate(
+    `Observed Moran's I` = round(`Observed Moran's I`, 3),
+    `Expected Moran's I` = round(`Expected Moran's I`, 3),
+    `Z-score` = round(`Z-score`, 2)
+  )
+
+
+# =============================================================================
+# PART II: DISPLAY THE TABLE (CORRECTED)
+# =============================================================================
+
+# --- Create the final, publication-quality table using kableExtra ---
+correlogram_table_formatted <- kable(
+  correlogram_table_df,
+  caption = "Moran's I Correlogram Results for Smoothed U5MR",
+  booktabs = TRUE,
+  align = "c" # Center-align all columns
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE,
+    position = "center"
+  ) %>%
+  
+  # --- THIS IS THE KEY FIX ---
+  # We adjust the span of the first header to account for the extra column.
+  # The total is now 2 + 2 + 2 = 6, which matches the table's actual width.
+  add_header_above(c(" " = 2, "Moran's I" = 2, "Test Statistics" = 2))
+  # --- END OF FIX ---
+
+# --- Display the final table ---
+correlogram_table_formatted
+```
+
+
+## Saving Moran's I results
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Save Final Correlogram Plot and Table
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(ggplot2)
+library(knitr)
+library(kableExtra)
+library(dplyr)
+library(readr) # For write_csv()
+
+# --- Prerequisite: Your final plot and table data frame objects ---
+# 'correlogram_plot_final' (your ggplot object)
+# 'correlogram_table_df' (your final data frame for the table)
+
+# =============================================================================
+# PART I: SAVE THE CORRELOGRAM PLOT
+# =============================================================================
+
+# --- 1. Define the output folder and filename ---
+output_folder_figures <- "figures/"
+dir.create(output_folder_figures, showWarnings = FALSE) # Create folder if it doesn't exist
+
+plot_filename <- paste0(output_folder_figures, "moran_correlogram_plot.pdf")
+
+# --- 2. Save the plot using ggsave() ---
+# We specify the dimensions and resolution for high quality.
+ggsave(
+  filename = plot_filename,
+  plot = correlogram_plot_final,
+  width = 8,   # inches
+  height = 6,  # inches
+  dpi = 300    # high resolution for publication
+)
+
+print(paste("✅ Correlogram plot saved successfully to:", plot_filename))
+
+
+# =============================================================================
+# PART II: SAVE THE CORRELOGRAM TABLE
+# =============================================================================
+
+# --- 1. Define the output folder ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+# --- 2. Save the raw data as a CSV file ---
+# This is great for your own records or for sharing.
+table_csv_filename <- paste0(output_folder_tables, "moran_correlogram_results.csv")
+write_csv(correlogram_table_df, file = table_csv_filename)
+
+print(paste("✅ Correlogram table data saved successfully to:", table_csv_filename))
+
+
+
+```
+
+#Saving moran's i correlogram
+
+
+```{r}
+
+
+# =============================================================================
+# SCRIPT: Save Formatted Correlogram Table as a PNG Image
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(dplyr)
+library(knitr)
+library(kableExtra)
+library(webshot2) # The package for saving HTML widgets as images
+
+# =============================================================================
+# PART I: CREATE THE FINAL FORMATTED TABLE (as before)
+# =============================================================================
+
+
+# --- Create the final, publication-quality table using kableExtra ---
+correlogram_table_object <- kable(
+  correlogram_table_df,
+  caption = "Moran's I Correlogram Results for Smoothed U5MR",
+  booktabs = TRUE,
+  align = "c" # Center-align all columns
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE,
+    font_size = 16
+  ) %>%
+  
+add_header_above(c(" " = 2, "Moran's I" = 2, "Test Statistics" = 2))
+  # --- END OF FIX --
+
+# =============================================================================
+# PART II: SAVE THE TABLE AS A PNG IMAGE
+# =============================================================================
+
+# --- 1. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+table_filename_pdf <- paste0(output_folder_tables, "moran_correlogram_table.pdf")
+
+# --- 2. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot.
+save_kable(
+  x = correlogram_table_object,
+  file = table_filename_pdf,
+  zoom = 2 # Increase zoom for higher resolution
+)
+
+print(paste("✅ Correlogram table saved successfully as a PNG image to:", table_filename_pdf))
+```
+
+
+
+
+
+
+
+
+
+
+
+
+#Moran's I scatter plot
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a Comprehensive Spatial Cluster Analysis Figure
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(sf)
+library(dplyr)
+library(spdep)
+library(ggplot2)
+library(patchwork) # For combining plots
+
+
+# =============================================================================
+# PART II: CREATE THE MORAN SCATTER PLOT (Panel A)
+# =============================================================================
+# The Moran Scatter Plot visualizes the relationship between a value in an EA
+# and the average value of its neighbors.
+
+print("--- Creating Moran Scatter Plot ---")
+
+# --- 1. Prepare data for the plot ---
+# We need the smoothed rate and its spatially lagged value.
+moran_plot_data <- ea_map_for_clustering %>%
+  mutate(
+    # We use the raw (unscaled) rate for the plot axes
+    rate = eb_rate,
+    # Calculate the spatially lagged rate (average of neighbors)
+    lagged_rate = lag.listw(lw, rate, zero.policy = TRUE)
+  )
+
+# --- 2. Create the scatter plot with ggplot2 ---
+moran_scatter_plot <- ggplot(moran_plot_data, aes(x = rate, y = lagged_rate)) +
+  geom_point(alpha = 0.5, color = "dodgerblue") +
+  
+  # Add horizontal and vertical lines at the mean
+  geom_hline(yintercept = mean(moran_plot_data$lagged_rate), linetype = "dashed", color = "red") +
+  geom_vline(xintercept = mean(moran_plot_data$rate), linetype = "dashed", color = "red") +
+  
+  # Add the regression line, whose slope is Moran's I
+  geom_smooth(method = "lm", se = FALSE, color = "purple") +
+  
+  # Add annotations for the quadrants
+  annotate("text", x = Inf, y = Inf, label = "High-High", hjust = 1.1, vjust = 1.5, color = "darkred", fontface = "bold") +
+  annotate("text", x = -Inf, y = -Inf, label = "Low-Low", hjust = -0.1, vjust = -0.5, color = "darkblue", fontface = "bold") +
+  annotate("text", x = Inf, y = -Inf, label = "High-Low", hjust = 1.1, vjust = -0.5, color = "orange") +
+  annotate("text", x = -Inf, y = Inf, label = "Low-High", hjust = -0.1, vjust = 1.5, color = "cyan4") +
+  
+  labs(
+    title = "Moran's I Scatter Plot",
+    subtitle = paste0("Moran's I = ", round(moran_test_result$estimate[1], 3), 
+                      ", p < 0.001"),
+    x = "Smoothed U5MR",
+    y = "Spatially Lagged Smoothed U5MR (Neighbor Average)"
+  ) +
+  theme_bw()
+
+moran_scatter_plot
+
+```
+
+
+#Save moran's i scatter plot
+
+```{r}
+# --- Save the figure ---
+ggsave("figures/moran_scatter_plot.pdf", plot = moran_scatter_plot, width = 14, height = 7, dpi = 300)
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+#Tango's Index
+
+```{r}
+# =============================================================================
+# SCRIPT: Perform Tango's Index Test for Global Clustering
+# =============================================================================
+
+# --- 1. Load the necessary libraries ---
+# Ensure you have a clean R session (Restart R is a good idea)
+library(sf)
+library(dplyr)
+library(smerc) # This is the key package
+
+# =============================================================================
+# PART I: PREPARE THE DATA FOR THE TEST
+# =============================================================================
+
+# --- 1a. Get the coordinates of the EA centroids in UTM ---
+# This assumes 'ea_map_for_clustering' is in your environment.
+print("Preparing data for smerc::tango.stat()...")
+ea_centroids_utm <- ea_map_for_clustering %>%
+  st_transform(crs = 32628) %>% # UTM Zone 28N
+  st_centroid()
+coords <- st_coordinates(ea_centroids_utm)
+
+# --- 1b. Extract the cases and population vectors ---
+cases <- ea_map_for_clustering$total_death_count
+population <- ea_map_for_clustering$total_pop_person_months
+
+# =============================================================================
+# PART II: CALCULATE THE TANGO STATISTIC AND ITS P-VALUE
+# =============================================================================
+
+# --- 2. Create the Tango-style distance weights matrix 'w' ---
+# The dweights() function from 'smerc' creates the matrix of
+# distance-based weights that the test needs.
+print("Creating Tango-style distance weights matrix...")
+# kappa is a decay parameter; 1 is a common default.
+# longlat = FALSE because our coordinates are in meters (UTM).
+w_tango <- dweights(coords, kappa = 1, longlat = FALSE)
+
+# --- 3. Calculate the OBSERVED statistic for your real data ---
+observed_tango_result <- smerc::tango.stat(cases, population, w_tango)
+observed_T_statistic <- observed_tango_result$tstat
+print(paste("Observed Tango's Index (T-statistic):", round(observed_T_statistic, 5)))
+
+
+# --- 4. Assess Significance with Monte Carlo Simulation ---
+print("--- Assessing significance with Monte Carlo simulation (this may take a moment)... ---")
+nsim <- 999 # Standard number of simulations
+total_cases <- sum(cases)
+
+# Calculate the probability of a case falling in each EA under the null hypothesis
+# (i.e., proportional to population)
+probs <- population / sum(population)
+
+# Create a vector to store the results of the simulations
+simulated_tstats <- numeric(nsim)
+
+set.seed(123) # for reproducibility
+for (i in 1:nsim) {
+  # Generate a new, random set of cases based on the population
+  sim_cases <- as.vector(rmultinom(1, size = total_cases, prob = probs))
+  # Calculate Tango's statistic for this random dataset
+  simulated_tstats[i] <- smerc::tango.stat(sim_cases, population, w_tango)$tstat
+}
+
+# --- 5. Calculate the final p-value ---
+# The p-value is the proportion of simulated statistics that are as extreme
+# or more extreme than our observed statistic.
+p_value <- (sum(simulated_tstats >= observed_T_statistic) + 1) / (nsim + 1)
+
+# =============================================================================
+# PART III: PRESENT THE FINAL RESULTS
+# =============================================================================
+
+print("--- Final Tango's Index Test Result ---")
+print(paste("Observed T-statistic:", round(observed_T_statistic, 5)))
+print(paste("Monte Carlo p-value:", p_value))
+
+# You can create a simple data frame to format for a table
+tango_results_df <- data.frame(
+  Test = "Tango's Index (T)",
+  Statistic = round(observed_T_statistic, 5),
+  `P-value` = ifelse(p_value < 0.001, "< 0.001", round(p_value, 3)),
+  check.names = FALSE
+)
+
+# Print a simple table
+knitr::kable(tango_results_df, caption = "Result of Tango's Index Test for Global Clustering")
+```
+
+
+
+#Moran's I and tango Index result
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a Combined Summary Table of Global Clustering Tests
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(dplyr)
+library(knitr)
+library(kableExtra)
+
+# --- Assume you have 'moran_test_result' and 'observed_T_statistic' & 'p_value' for Tango ---
+
+# --- 1. Create data frames with RAW NUMERIC p-values ---
+
+# Data frame for Moran's I results
+moran_row <- data.frame(
+  Test = "Global Moran's I",
+  Statistic = paste0("I = ", round(moran_test_result$estimate[1], 3)),
+  p_value_numeric = moran_test_result$p.value # Keep it as a number
+)
+
+# Data frame for Tango's Index results
+tango_row <- data.frame(
+  Test = "Tango's Index",
+  Statistic = paste0("T = ", round(observed_T_statistic, 5)),
+  p_value_numeric = p_value # Keep it as a number
+)
+
+# --- 2. Bind the rows together ---
+# This will now work because 'p_value_numeric' is a number in both.
+global_tests_table_raw <- bind_rows(moran_row, tango_row)
+
+
+# --- 3. THIS IS THE KEY FIX: Format the p-value column AFTER binding ---
+global_tests_table_final <- global_tests_table_raw %>%
+  mutate(
+    `P-value` = ifelse(p_value_numeric < 0.001, "< 0.001", as.character(round(p_value_numeric, 3)))
+  ) %>%
+  # Now, we can drop the temporary numeric column
+  select(Test, Statistic, `P-value`)
+
+
+# =============================================================================
+# PART II: DISPLAY THE FINAL TABLE
+# =============================================================================
+
+# The kable() code is the same as before.
+moran_tango_table = kable(
+  global_tests_table_final,
+  caption = "Results of Global Spatial Clustering Tests for Smoothed U5MR",
+  booktabs = TRUE,
+  align = "lcc" # Left, Center, Center
+) %>%
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+
+moran_tango_table 
+```
+
+
+
+## Save moran's i and tango index table
+
+
+
+```{r}
+
+# =============================================================================
+# SCRIPT: Create and Save Summary Table of Global Clustering Tests
+# =============================================================================
+
+# --- 1. Load Necessary Libraries ---
+# Make sure these are all installed.
+library(dplyr)
+library(knitr)
+library(kableExtra)
+# install.packages("webshot2") # Run once if needed
+# webshot2::install_phantomjs() # Run once if needed
+library(webshot2)
+
+
+
+# =============================================================================
+# PART II: CREATE AND SAVE THE KABLEEXTRA TABLE
+# =============================================================================
+
+# --- 2. Create the kableExtra table object ---
+global_tests_table_object <- kable(
+  global_tests_table_final,
+  caption = "Results of Global Spatial Clustering Tests for Smoothed U5MR",
+  booktabs = TRUE,
+  align = "lcc", # Left, Center, Center
+  # The escape = FALSE allows for special characters if needed, but is not essential here.
+  escape = FALSE
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE,
+    font_size = 14 # Increase font size for better readability in the image
+  )
+
+# --- 3. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+table_filename_png <- paste0(output_folder_tables, "global_spatial_tests_table.png")
+
+# --- 4. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot.
+save_kable(
+  x = global_tests_table_object,
+  file = table_filename_png,
+  zoom = 2, # Increase zoom for a higher-resolution final image
+  # (Optional) Add a border around the table image
+  # container.padding = "20px", container.border.width = "2px", container.border.color = "black"
+)
+
+print(paste("✅ Global tests summary table saved successfully as a PNG image to:", table_filename_png))
+
+```
+
+
+
+#LISA Test and Map code
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a Publication-Quality LISA Map with Basemap
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(sf)
+library(dplyr)
+library(spdep)
+library(ggplot2)
+library(ggspatial)
+library(rosm) # For the basemap
+
+# =============================================================================
+# PART I: LOCAL SPATIAL AUTOCORRELATION (LISA)
+# =============================================================================
+
+print("--- Running Local Moran's I (LISA) Analysis ---")
+
+nb <- poly2nb(ea_map_for_clustering, queen = TRUE)
+lw <- nb2listw(nb, style = "W", zero.policy = TRUE)
+local_moran_results <- localmoran(ea_map_for_clustering$eb_rate, lw, zero.policy = TRUE, na.action = na.omit)
+
+ea_map_for_clustering$lisa_I <- local_moran_results[, "Ii"]
+p_col_name <- colnames(local_moran_results)[grepl("Pr", colnames(local_moran_results))] #p_col_name =  "Pr(z != E(Ii))"
+ea_map_for_clustering$lisa_p <- local_moran_results[, p_col_name]
+# Adjust p-values for multiple comparisons using the False Discovery Rate (FDR)
+ea_map_for_clustering$lisa_p_fdr <- p.adjust(ea_map_for_clustering$lisa_p, method = "fdr")
+ea_map_for_clustering <- ea_map_for_clustering %>%
+  mutate(
+    scaled_rate = scale(eb_rate)[,1],
+    scaled_lag_rate = lag.listw(lw, scaled_rate, zero.policy = TRUE),
+    cluster_type = case_when(
+      lisa_p_fdr <= 0.05 & scaled_rate > 0 & scaled_lag_rate > 0 ~ "High-High (Hotspot)",
+      lisa_p_fdr <= 0.05 & scaled_rate < 0 & scaled_lag_rate < 0 ~ "Low-Low (Coldspot)",
+      lisa_p_fdr <= 0.05 & scaled_rate > 0 & scaled_lag_rate < 0 ~ "High-Low (Outlier)",
+      lisa_p_fdr <= 0.05 & scaled_rate < 0 & scaled_lag_rate > 0 ~ "Low-High (Outlier)",
+      TRUE ~ "Not Significant"
+    ) %>% factor(levels = c("High-High (Hotspot)", "Low-Low (Coldspot)", "High-Low (Outlier)", "Low-High (Outlier)", "Not Significant"))
+  )
+
+
+
+# =============================================================================
+# PART II: PREPARE DATA FOR PLOTTING
+# =============================================================================
+
+# --- 1. Get the Bounding Box and Fetch the Basemap ---
+# We need the WGS84 (lat/lon) bounding box for the ggmap call.
+ea_map_wgs84 <- st_transform(ea_map_for_clustering, crs = 4326)
+bbox_wgs84 <- st_bbox(ea_map_wgs84)
+names(bbox_wgs84) <- c("left", "bottom", "right", "top")
+
+# Fetch the basemap using the corrected get_stadiamap() function
+# Make sure you have registered your Stadia Maps API key first.
+basemap_stadia <- get_stadiamap(
+  bbox = bbox_wgs84,
+  zoom = 12,
+  maptype = "stamen_toner_lite"
+)
+
+# =============================================================================
+# PART III: VISUALIZE THE LISA RESULTS (ENHANCED WITH BASEMAP)
+# =============================================================================
+
+print("--- Generating final LISA Cluster Map with basemap ---")
+
+# --- Create the final LISA Cluster Map ---
+lisa_map_final <- ggplot() +
+  
+  # --- Layer 1: The Basemap (using 'rosm') ---
+  # 'annotation_map_tile' automatically fetches and projects the correct basemap.
+  annotation_map_tile(
+    data = ea_map_for_clustering, # Use data to define extent
+    type = "cartolight",          # A nice, subtle basemap
+    zoom = 12,
+    alpha = 0.7                   # Make the basemap slightly transparent
+  ) +
+  
+  # --- Layer 2: The LISA Cluster Polygons ---
+  # This is your original geom_sf layer.
+  geom_sf(
+    data = ea_map_for_clustering,
+    aes(fill = cluster_type), 
+    color = "black", 
+    linewidth = 0.1,
+    inherit.aes = FALSE # Good practice when using ggmap/rosm
+  ) +
+  
+  # --- Aesthetics and Labels ---
+  scale_fill_manual(
+    name = "LISA Cluster Type (FDR p < 0.05)",
+    values = c(
+      "High-High (Hotspot)" = "#d7191c",      # Strong Red
+      "Low-Low (Coldspot)" = "#2c7bb6",       # Strong Blue
+      "High-Low (Outlier)" = "#fdae61",      # Orange
+      "Low-High (Outlier)" = "#abd9e9",      # Light Blue
+      "Not Significant" = "grey85"           # Neutral Grey
+    ),
+    # This removes the "Not Significant" category from the legend for a cleaner look
+    breaks = c("High-High (Hotspot)", "Low-Low (Coldspot)", "High-Low (Outlier)", "Low-High (Outlier)")
+  ) +
+  
+  # Add standard map elements
+  annotation_scale(location = "bl", width_hint = 0.4) +
+  annotation_north_arrow(location = "tr", style = north_arrow_fancy_orienteering) +
+  
+  # Add titles and captions
+  labs(
+    title = "Local Clusters of Under-Five Mortality Risk in Bombali, CHAMPS Catchment Area",
+    caption = "Data Source: CHAMPS Sierra Leone"
+  ) +
+  
+  # Use a theme that works well for maps
+  theme_void(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 16),
+    plot.subtitle = element_text(hjust = 0.5, size = 10),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold")
+  )
+
+# --- Display the final, enhanced plot ---
+print("--- Displaying LISA Cluster Map ---")
+print(lisa_map_final)
+
+
+
+# --- Save the figure ---
+ggsave("figures/lisa_plot_real.pdf", plot = lisa_map_final, width = 22, height = 6, dpi = 300)
+
+```
+
+
+
+# Lisa significance map
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a Publication-Quality LISA Significance Map
+# =============================================================================
+library(ggplot2)
+library(dplyr)
+library(sf)
+
+# --- Assume 'ea_map_for_clustering' is the final sf object from your LISA analysis ---
+# It must have the 'lisa_p_fdr' column.
+
+# --- THIS IS THE KEY FIX: Create a categorical variable for p-value bins ---
+map_data_with_bins <- ea_map_for_clustering %>%
+  mutate(
+    significance_level = case_when(
+      lisa_p_fdr <= 0.01 ~ "p < 0.01",
+      lisa_p_fdr <= 0.05 ~ "p < 0.05",
+      lisa_p_fdr <= 0.10 ~ "p < 0.10",
+      TRUE ~ "Not Significant"
+    ),
+    # Convert to a factor with the levels in the correct order for the legend
+    significance_level = factor(significance_level, levels = c(
+      "p < 0.01", "p < 0.05", "p < 0.10", "Not Significant"
+    ))
+  )
+
+# --- Create the significance map using the new categorical variable ---
+lisa_significance_map_final <- ggplot(data = map_data_with_bins) +
+  
+  # Use the new 'significance_level' variable for the fill aesthetic
+  geom_sf(aes(fill = significance_level), color = "black", linewidth = 0.1) +
+  
+  # --- Use scale_fill_manual for a discrete color scale ---
+  # This gives you full control over the colors and labels.
+  scale_fill_manual(
+    name = "Significance\n(FDR p-value)",
+    values = c(
+      "p < 0.01" = "#253494",  # Darkest Blue
+      "p < 0.05" = "#2c7fb8",  # Medium Blue
+      "p < 0.10" = "#41b6c4",  # Lighter Blue
+      "Not Significant" = "grey85" # Neutral Grey
+    ),
+    # This will remove the "Not Significant" category from the legend for a cleaner look
+    drop = FALSE,
+    guide = guide_legend(reverse = TRUE) # Puts the most significant at the top
+  ) +
+  
+  labs(
+    title = "Significance Map of Local Spatial Autocorrelation (LISA)",
+    subtitle = "Darker areas indicate a more statistically significant local Moran's I statistic",
+    caption = "Data Source: CHAMPS Sierra Leone, aggregated over 2019-2024"
+  ) +
+  
+  ggspatial::annotation_scale(location = "bl") +
+  ggspatial::annotation_north_arrow(location = "tr", style = ggspatial::north_arrow_fancy_orienteering) +
+  
+  theme_void(base_size = 12) +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
+
+# --- Display the final, presentable map ---
+print(lisa_significance_map_final)
+
+
+# --- Save the figure ---
+ggsave("figures/lisa_significance_plot.pdf", plot = lisa_significance_map_final, width = 16, height = 7, dpi = 300)
+
+```
+
+
+
+
+# Combine two maps
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a Two-Panel LISA Figure (Cluster Types and Significance)
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(sf)
+library(dplyr)
+library(ggplot2)
+library(ggspatial)
+library(rosm)      # For the basemap
+library(patchwork) # For combining plots
+
+# =============================================================================
+# PART I: PREPARE DATA (Assumed to be complete)
+# =============================================================================
+# 'ea_map_for_clustering' is your sf object with 'cluster_type' & 'lisa_p_fdr'.
+# Let's create the p-value bins needed for the significance map.
+map_data_with_bins <- ea_map_for_clustering %>%
+  mutate(
+    significance_level = case_when(
+      lisa_p_fdr <= 0.01 ~ "p < 0.01",
+      lisa_p_fdr <= 0.05 ~ "p < 0.05",
+      lisa_p_fdr <= 0.10 ~ "p < 0.10",
+      TRUE ~ "Not Significant"
+    ),
+    significance_level = factor(significance_level, levels = c("p < 0.01", "p < 0.05", "p < 0.10", "Not Significant"))
+  )
+
+
+
+# =============================================================================
+# PART II: CREATE THE INDIVIDUAL MAPS (WITH LEGEND GUIDES)
+# =============================================================================
+
+# --- 1. Create the LISA Cluster Type Map (Panel A) ---
+# We will tell this plot to use a HORIZONTAL legend.
+lisa_cluster_map <- ggplot() +
+  annotation_map_tile(data = map_data_with_bins, type = "cartolight", zoom = 12, alpha = 0.8) +
+  geom_sf(data = map_data_with_bins, aes(fill = cluster_type), color = "black", linewidth = 0.1, inherit.aes = FALSE) +
+  scale_fill_manual(
+    name = "LISA Cluster Type",
+    values = c("High-High (Hotspot)" = "#d7191c", "Low-Low (Coldspot)" = "#2c7bb6",  "High-Low (Outlier)" = "#fdae61", "Low-High (Outlier)" = "#abd9e9", "Not Significant" = "grey85"),
+    breaks = c("High-High (Hotspot)", "Low-Low (Coldspot)",  "Low-High (Outlier)"),
+    drop = FALSE,
+    # --- THIS IS THE KEY for this plot ---
+    guide = guide_legend(nrow = 2, byrow = TRUE, title.position = "top", title.hjust = 0.5)
+  ) +
+  labs(title = "LISA Cluster Types") +
+  theme_void(base_size = 12) +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+# --- 2. Create the LISA Significance Map (Panel B) ---
+# We will tell this plot to use a VERTICAL legend.
+lisa_significance_map <- ggplot(data = map_data_with_bins) +
+  annotation_map_tile(type = "cartolight", zoom = 12, alpha = 0.8) +
+  geom_sf(aes(fill = significance_level), color = "black", linewidth = 0.1, inherit.aes = FALSE) +
+  scale_fill_manual(
+    name = "Significance\n(FDR p-value)",
+    values = c("p < 0.01" = "#253494", "p < 0.05" = "#2c7fb8", "p < 0.10" = "#41b6c4", "Not Significant" = "grey85"),
+    drop = FALSE,
+    # --- THIS IS THE KEY for this plot ---
+    # A standard vertical legend
+    guide = guide_legend(reverse = TRUE, title.position = "top", title.hjust = 0.5)
+  ) +
+  labs(title = "LISA Significance Map") +
+  ggspatial::annotation_scale(location = "bl") +
+  ggspatial::annotation_north_arrow(location = "tr", style = ggspatial::north_arrow_fancy_orienteering) +
+  theme_void(base_size = 12) +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+# =============================================================================
+# PART III: COMBINE PLOTS INTO A SINGLE, PUBLICATION-QUALITY FIGURE
+# =============================================================================
+
+final_lisa_figure <- 
+  # Place the two plots side-by-side
+  lisa_cluster_map + lisa_significance_map +
+  
+  # --- Control the layout of the plots and legends ---
+  plot_layout(
+    guides = 'collect' # Collect all legends
+  ) & # The '&' applies the theme to all subplots AND the legend area
+  theme(
+    legend.position = 'bottom',
+    legend.box = 'horizontal', # Still arrange the two legend boxes side-by-side
+    legend.title = element_text(face = "bold")
+  ) &
+  
+  # Add a single, overarching title
+  plot_annotation(
+    title = "Local Indicators of Spatial Association (LISA) for Smoothed U5MR",
+    subtitle = "Bombali Catchment (2019-2024)",
+    theme = theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 16))
+  )
+
+# --- Display the final combined figure ---
+print(final_lisa_figure)
+
+# --- Save the final figure ---
+ggsave("figures/lisa_combined_figure_final.png", 
+       plot = final_lisa_figure, 
+       width = 10, height = 7, dpi = 300)
+```
+
+
+
+## Lisa without base map
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a Two-Panel LISA Figure (Cluster Types and Significance) - No Basemap
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(sf)
+library(dplyr)
+library(ggplot2)
+library(ggspatial)
+library(patchwork)
+
+# =============================================================================
+# PART I: PREPARE DATA (This part is correct)
+# =============================================================================
+# ... (map_data_with_bins is created correctly) ...
+map_data_with_bins <- ea_map_for_clustering %>%
+  mutate(
+    significance_level = case_when(
+      lisa_p_fdr <= 0.01 ~ "p < 0.01",
+      lisa_p_fdr <= 0.05 ~ "p < 0.05",
+      lisa_p_fdr <= 0.10 ~ "p < 0.10",
+      TRUE ~ "Not Significant"
+    ),
+    significance_level = factor(significance_level, levels = c("p < 0.01", "p < 0.05", "p < 0.10", "Not Significant"))
+  )
+
+# =============================================================================
+# PART II: CREATE THE INDIVIDUAL MAPS (WITHOUT BASEMAP)
+# =============================================================================
+
+# --- 1. Create the LISA Cluster Type Map (Panel A) ---
+lisa_cluster_map <- ggplot(data = map_data_with_bins) +
+  # --- REMOVED: annotation_map_tile() ---
+  
+  # The main data layer
+  geom_sf(aes(fill = cluster_type), color = "black", linewidth = 0.1) +
+  
+  # Aesthetics and legend formatting
+  scale_fill_manual(
+    name = "LISA Cluster Type",
+    values = c("High-High (Hotspot)" = "#d7191c", "Low-Low (Coldspot)" = "#2c7bb6", "High-Low (Outlier)" = "#fdae61", "Low-High (Outlier)" = "#abd9e9", "Not Significant" = "grey85"),
+    breaks = c("High-High (Hotspot)", "Low-Low (Coldspot)", "Low-High (Outlier)"),
+    drop = FALSE,
+    guide = guide_legend(nrow = 2, byrow = TRUE, title.position = "top", title.hjust = 0.5)
+  ) +
+  labs(title = "A) LISA Cluster Types") +
+  # Add map furniture
+  ggspatial::annotation_scale(location = "bl") +
+  ggspatial::annotation_north_arrow(location = "tr", style = ggspatial::north_arrow_fancy_orienteering) +
+  # Use theme_bw() or theme_minimal() for a clean background
+  theme_bw(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    panel.grid = element_blank() # Remove grid lines
+  )
+
+# --- 2. Create the LISA Significance Map (Panel B) ---
+lisa_significance_map <- ggplot(data = map_data_with_bins) +
+  # --- REMOVED: annotation_map_tile() ---
+  
+  geom_sf(aes(fill = significance_level), color = "black", linewidth = 0.1) +
+  
+  scale_fill_manual(
+    name = "Significance (FDR p-value)",
+    values = c("p < 0.01" = "#253494", "p < 0.05" = "#2c7fb8", "p < 0.10" = "#41b6c4", "Not Significant" = "grey85"),
+    drop = FALSE,
+    guide = guide_legend(reverse = TRUE, title.position = "top", title.hjust = 0.5)
+  ) +
+  labs(title = "B) LISA Significance Map") +
+  ggspatial::annotation_scale(location = "bl") +
+  ggspatial::annotation_north_arrow(location = "tr", style = ggspatial::north_arrow_fancy_orienteering) +
+  theme_bw(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    panel.grid = element_blank()
+  )
+
+# =============================================================================
+# PART III: COMBINE PLOTS INTO A SINGLE FIGURE (This part is correct)
+# =============================================================================
+
+final_lisa_figure <- 
+  lisa_cluster_map + lisa_significance_map +
+  plot_layout(guides = 'collect') & 
+  theme(legend.position = 'bottom', legend.box = 'horizontal') &
+  plot_annotation(
+    title = "Local Indicators of Spatial Association (LISA) for Smoothed U5MR",
+    subtitle = "Bombali Catchment (2019-2024)",
+    caption = "Data Source: CHAMPS Sierra Leone. Aggregated over 2019-2024",
+    theme = theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 16))
+
+  ) 
+ 
+# --- Display the final combined figure ---
+print(final_lisa_figure)
+```
+#Save lisa with no base map
+
+
+```{r}
+# --- Save the final figure ---
+ggsave("figures/lisa_no_basemap.pdf", 
+       plot = final_lisa_figure, 
+       width = 10, height = 7, dpi = 300)
+
+```
+
+
+
+
+
+#LISA EA count and table
+
+
+```{r}
+
+# --- Load necessary libraries ---
+library(sf)
+library(dplyr)
+library(spdep)
+
+
+
+# =============================================================================
+# PART I: SUMMARIZE THE LISA RESULTS (This part will now work)
+# =============================================================================
+# This is the summary code that was previously failing. It will now succeed.
+
+print("--- Counts of Significant EAs by Cluster Type and Chiefdom ---")
+lisa_summary_counts <- ea_map_for_clustering %>%
+  st_drop_geometry() %>%
+  filter(cluster_type != "Not Significant") %>%
+  group_by(cluster_type, CHIEFDOM_N) %>%
+  summarise(number_of_EAs = n(), .groups = 'drop')
+print(lisa_summary_counts)
+
+
+print("--- Details of EAs within the High-High (Hotspot) Cluster ---")
+hotspot_ea_names <- ea_map_for_clustering %>%
+  st_drop_geometry() %>%
+  filter(cluster_type == "High-High (Hotspot)") %>%
+  select(EA_Code, village_name = FIRST_EA_N, CHIEFDOM_N, eb_rate)
+print(head(hotspot_ea_names))
+
+
+# =============================================================================
+# PART II: SPATIAL CLUSTER ANALYSIS (This part is correct)
+# =============================================================================
+# The LISA analysis code will now work because the data object is correct.
+
+nb <- poly2nb(ea_map_for_clustering, queen = TRUE)
+lw <- nb2listw(nb, style = "W", zero.policy = TRUE)
+local_moran_results <- localmoran(ea_map_for_clustering$eb_rate, lw, zero.policy = TRUE, na.action = na.omit)
+
+# ... (rest of your code to calculate lisa_p_fdr and cluster_type) ...
+ea_map_for_clustering <- ea_map_for_clustering %>%
+  mutate(
+    lisa_I = local_moran_results[, "Ii"],
+    lisa_p = local_moran_results[, "Pr(z != E(Ii))"],
+    lisa_p_fdr = p.adjust(lisa_p, method = "fdr"),
+    scaled_rate = scale(eb_rate)[,1],
+    scaled_lag_rate = lag.listw(lw, scaled_rate, zero.policy = TRUE),
+    cluster_type = case_when(
+      lisa_p_fdr <= 0.05 & scaled_rate > 0 & scaled_lag_rate > 0 ~ "High-High (Hotspot)",
+      lisa_p_fdr <= 0.05 & scaled_rate < 0 & scaled_lag_rate < 0 ~ "Low-Low (Coldspot)",
+      lisa_p_fdr <= 0.05 & scaled_rate > 0 & scaled_lag_rate < 0 ~ "High-Low (Outlier)",
+      lisa_p_fdr <= 0.05 & scaled_rate < 0 & scaled_lag_rate > 0 ~ "Low-High (Outlier)",
+      TRUE ~ "Not Significant"
+    ) %>% factor(levels = c("High-High (Hotspot)", "Low-Low (Coldspot)", "High-Low (Outlier)", "Low-High (Outlier)", "Not Significant"))
+  )
+
+# =============================================================================
+# PART III: SUMMARIZE THE LISA RESULTS (This part will now work)
+# =============================================================================
+
+# --- 1. Create a summary table of counts per cluster type ---
+lisa_summary_counts <- ea_map_for_clustering %>%
+  st_drop_geometry() %>%
+  filter(cluster_type != "Not Significant") %>%
+  group_by(cluster_type, CHIEFDOM_N) %>%
+  summarise(number_of_EAs = n(), .groups = 'drop') %>%
+  arrange(cluster_type, desc(number_of_EAs))
+
+print("--- Counts of Significant EAs by Cluster Type and Chiefdom ---")
+print(lisa_summary_counts)
+
+# --- 2. Get the actual names of the EAs in the main hotspot ---
+hotspot_ea_names <- ea_map_for_clustering %>%
+  st_drop_geometry() %>%
+  filter(cluster_type == "High-High (Hotspot)") %>%
+  select(EA_Code, village_name = FIRST_EA_N, CHIEFDOM_N, eb_rate) %>%
+  arrange(desc(eb_rate))
+
+print("--- Details of EAs within the High-High (Hotspot) Cluster ---")
+print(head(hotspot_ea_names, 10))
+
+#View(hotspot_ea_names)
+```
+
+
+
+#present in kable and save LISA EA cluster COUNT
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a Publication-Quality Table for LISA Cluster Counts
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(dplyr)
+library(knitr)
+library(kableExtra)
+library(sf) # Needed for st_drop_geometry
+
+# =============================================================================
+# PART I: CREATE THE SUMMARY DATA (Your code is correct)
+# =============================================================================
+# We assume 'ea_map_for_clustering' is your sf object with LISA results.
+
+# --- 1. Create a summary table of counts per cluster type ---
+lisa_summary_counts <- ea_map_for_clustering %>%
+  st_drop_geometry() %>%
+  filter(cluster_type != "Not Significant") %>%
+  group_by(cluster_type, CHIEFDOM_N) %>%
+  summarise(number_of_EAs = n(), .groups = 'drop') %>%
+  arrange(cluster_type, desc(number_of_EAs))
+
+# =============================================================================
+# PART II: FORMAT THE TABLE USING kableExtra
+# =============================================================================
+
+# --- 2. Create the kable object ---
+# We will also add a total row for a more complete summary.
+lisa_summary_table_formatted <- lisa_summary_counts %>%
+  # Use janitor::adorn_totals() to add a total row
+  # install.packages("janitor")
+  janitor::adorn_totals("row") %>%
+  
+  # Create the kable
+  kable(
+    caption = "Distribution of Significant LISA Clusters by Chiefdom",
+    booktabs = TRUE,
+    # Rename columns for the final table
+    col.names = c("LISA Cluster Type", "Chiefdom", "Number of EAs")
+  ) %>%
+  
+  # Apply professional styling
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE,
+    position = "center"
+  ) %>%
+  
+  # This is a key feature: it groups the rows by the 'Cluster Type'
+  # for a very clean and readable table.
+  collapse_rows(columns = 1, valign = "top")
+
+
+# --- 3. Display the final, formatted table ---
+print("--- Formatted LISA Cluster Summary Table ---")
+print(lisa_summary_table_formatted)
+
+# =============================================================================
+# PART III: SAVE THE TABLE AS A PNG IMAGE
+# =============================================================================
+# We use save_kable() to save the HTML table as a high-quality image.
+# install.packages("webshot2")
+# webshot2::install_phantomjs() # Run once if needed
+
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+LISA_table_pdf <- paste0(output_folder_tables, "lisa_summary_counts_table.pdf")
+
+save_kable(
+  x = lisa_summary_table_formatted,
+  file = LISA_table_pdf,
+  zoom = 2 # Increase zoom for higher resolution
+)
+
+
+
+```
+
+
+
+#LISA Table real
+
+```{r}
+# =============================================================================
+# PART V: CREATE A DETAILED LISA RESULTS TABLE
+# =============================================================================
+library(dplyr)
+library(knitr) # For kable()
+
+# --- Assume 'ea_map_for_clustering' is the final sf object from your LISA analysis ---
+# It should contain the columns: EA_Code, village_name, lisa_I, lisa_p, lisa_p_fdr, cluster_type
+
+# --- Create the table ---
+# We will select the key columns and format them nicely.
+lisa_results_table_df <- ea_map_for_clustering %>%
+  # We don't need the geometry for the table
+  st_drop_geometry() %>%
+  
+  # Select the columns we want to display
+  dplyr::select(
+    `EA Code` = EA_Code,
+    `Village name` = FIRST_EA_N, # Assuming you have this column from previous joins
+    `Local Moran's I` = lisa_I,
+    `P-value` = lisa_p,
+    `FDR P-value` = lisa_p_fdr,
+    `Cluster Type` = cluster_type
+  ) %>%
+  
+  # Round the numeric columns for a cleaner presentation
+  mutate(
+    `Local Moran's I` = round(`Local Moran's I`, 3),
+    `P-value` = round(`P-value`, 4),
+    `FDR P-value` = round(`FDR P-value`, 4)
+  ) %>%
+  
+  
+  # Arrange the table to show the most significant results first
+  arrange(`FDR P-value`, desc(`Local Moran's I`))
+
+# --- Display a preview of the table ---
+print("--- Detailed LISA Results Table (Top 15 Most Significant) ---")
+# Using kable() to make the printout look nice
+kable(head(lisa_results_table_df, 15), caption = "Table 4.Z: Detailed Local Indicators of Spatial Association (LISA) Results")
+
+# --- You can save the full table to a CSV file to inspect all 509 EAs ---
+# write.csv(lisa_results_table_df, "results/lisa_detailed_results.csv", row.names = FALSE)
+
+View(lisa_results_table_df)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+```{r}
+
+#local_moran_results
+```
+
+
+
+#LISA Interactive map
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Perform Spatial Cluster Analysis and Create Interactive Map with EA Names
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(sf)
+library(dplyr)
+library(spdep)
+library(leaflet)
+library(htmltools)
+
+# =============================================================================
+# PART I: PREPARE THE AGGREGATED DATA
+# =============================================================================
+
+print("--- Preparing the final data object for cluster analysis... ---")
+
+# --- 1. Aggregate your panel data to get total deaths and population ---
+ea_summary_stats <- final_analytical_dataset %>%
+  group_by(EA_Code) %>%
+  summarise(
+    total_death_count = sum(death_count, na.rm = TRUE),
+    total_pop_person_months = sum(u5_pop, na.rm = TRUE)
+  ) %>%
+  mutate(EA_Code = as.character(EA_Code))
+
+# --- 2. Get the smoothed rates from your 'inla_data' object ---
+smoothed_rates <- inla_data %>%
+  st_drop_geometry() %>%
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  select(EA_Code, eb_rate = inla_smoothed_rate)
+
+# --- 3. THIS IS THE KEY FIX: Build the final object from 'all_clusters_raw' ---
+# 'all_clusters_raw' contains ALL the original attribute columns.
+ea_map_for_clustering <- all_clusters_raw %>%
+  # First, rename the EA identifier for consistency
+  rename(EA_Code = EA) %>%
+  
+  # --- EXPLICITLY USE DPLYR::DISTINCT ---
+  # This tells R to use the powerful version of distinct() from the dplyr package,
+  # which understands the .keep_all argument. This solves the error.
+  dplyr::distinct(EA_Code, .keep_all = TRUE) %>%
+  
+  # Select only the columns we need for the cluster analysis and popups
+  select(EA_Code, FIRST_EA_N, CHIEFDOM_N, geometry) %>%
+  # Ensure the EA_Code is a character for joining
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  # Now, join the aggregated and smoothed data
+  left_join(ea_summary_stats, by = "EA_Code") %>%
+  left_join(smoothed_rates, by = "EA_Code") %>%
+  # Clean up any NAs that might result from the joins
+  mutate(across(c(total_death_count, total_pop_person_months), ~ifelse(is.na(.), 0, .))) %>%
+  # Final cleaning step for any geometry issues
+  st_make_valid()
+
+# --- VERIFICATION ---
+print("--- Column names in the corrected 'ea_map_for_clustering' ---")
+print(names(ea_map_for_clustering))
+
+
+# =============================================================================
+# PART II: SPATIAL CLUSTER ANALYSIS 
+# =============================================================================
+nb <- poly2nb(ea_map_for_clustering, queen = TRUE, row.names = ea_map_for_clustering$EA_Code)
+lw <- nb2listw(nb, style = "W", zero.policy = TRUE)
+local_moran_results <- localmoran(ea_map_for_clustering$eb_rate, lw, zero.policy = TRUE, na.action = na.omit)
+
+ea_map_for_clustering$lisa_I <- local_moran_results[, "Ii"]
+ea_map_for_clustering$lisa_p <- local_moran_results[, "Pr(z != E(Ii))"]
+ea_map_for_clustering$lisa_p_fdr <- p.adjust(ea_map_for_clustering$lisa_p, method = "fdr")
+
+
+ea_map_for_clustering <- ea_map_for_clustering %>%
+  mutate(
+    scaled_rate = scale(eb_rate)[,1],
+    scaled_lag_rate = lag.listw(lw, scaled_rate, zero.policy = TRUE),
+    cluster_type = case_when(
+      lisa_p_fdr <= 0.05 & scaled_rate > 0 & scaled_lag_rate > 0 ~ "High-High (Hotspot)",
+      lisa_p_fdr <= 0.05 & scaled_rate < 0 & scaled_lag_rate < 0 ~ "Low-Low (Coldspot)",
+      lisa_p_fdr <= 0.05 & scaled_rate > 0 & scaled_lag_rate < 0 ~ "High-Low (Outlier)",
+      lisa_p_fdr <= 0.05 & scaled_rate < 0 & scaled_lag_rate > 0 ~ "Low-High (Outlier)",
+      TRUE ~ "Not Significant"
+    ),
+    cluster_type = factor(cluster_type, levels = c("High-High (Hotspot)", "Low-Low (Coldspot)", "High-Low (Outlier)", "Low-High (Outlier)", "Not Significant"))
+  )
+
+# =============================================================================
+# PART III: CREATE AN INTERACTIVE LISA MAP
+# =============================================================================
+
+# --- 1. Prepare the data for Leaflet ---
+lisa_map_wgs84 <- st_transform(ea_map_for_clustering, crs = 4326)
+
+# --- 2. *** MISSING PIECE 1: Create a Color Palette *** ---
+# This was missing. Leaflet needs this to know how to color the polygons.
+pal_lisa <- colorFactor(
+  palette = c("#d7191c", "#2c7bb6", "#fdae61", "#abd9e9", "grey85"), # Red, Blue, Orange, Light Blue, Grey
+  domain = lisa_map_wgs84$cluster_type,
+  levels = c("High-High (Hotspot)", "Low-Low (Coldspot)", "High-Low (Outlier)", "Low-High (Outlier)", "Not Significant")
+)
+
+# --- 3. Create Pop-up Labels  ---
+
+# Step 3a: Create the vector of HTML strings first.
+# I've added a missing <br> tag for better formatting.
+popup_string <- paste(
+  "<strong>Village Name:</strong>", lisa_map_wgs84$FIRST_EA_N, "<br>",
+  "<strong>EA Code:</strong>", lisa_map_wgs84$EA_Code, "<br>",
+  "<strong>LISA Cluster Type:</strong>", lisa_map_wgs84$cluster_type, "<br>",
+  "<strong>Smoothed U5MR:</strong>", round(lisa_map_wgs84$eb_rate * 1000, 2), "<br>",
+  "<strong>Local Moran's I:</strong>", round(lisa_map_wgs84$lisa_I, 2), "<br>",
+  "<strong>FDR p-value:</strong>", round(lisa_map_wgs84$lisa_p_fdr, 4)
+)
+
+# Step 3b: Apply the HTML wrapper to each element of the string vector.
+lisa_popup_labels <- lapply(popup_string, htmltools::HTML)
+
+
+# --- 4. Build the Interactive Leaflet Map ---
+# The rest of this code is correct and will now use the properly formatted labels.
+interactive_lisa_map <- leaflet(data = lisa_map_wgs84) %>%
+  addProviderTiles(providers$CartoDB.Positron, group = "Base Map") %>%
+  addPolygons(
+    fillColor = ~pal_lisa(cluster_type),
+    fillOpacity = 0.8,
+    weight = 1,
+    color = "white",
+    highlightOptions = highlightOptions(weight = 3, color = "#666", bringToFront = TRUE),
+    popup = lisa_popup_labels, # Use 'popup' for on-click
+    label = lisa_popup_labels, # Use 'label' for mouseover
+    group = "LISA Clusters"
+  ) %>%
+  addLegend(
+    pal = pal_lisa, 
+    values = ~cluster_type, 
+    title = "LISA Cluster Type",
+    position = "bottomright"
+  ) %>%
+  addLayersControl(
+    overlayGroups = c("LISA Clusters"),
+    baseGroups = c("Base Map"),
+    options = layersControlOptions(collapsed = FALSE)
+  )
+
+# --- 5. Display the Interactive Map ---
+interactive_lisa_map
+```
+
+
+
+
+# Kulldorff's Space-Time Scan
+## Rationale: This powerful test identifies clusters that are significant only within a specific geographic area and during a specific time window (e.g., an outbreak in Makeni during the second half of 2022).
+
+
+```{r}
+# Load libraries
+library(smerc)
+library(sf)
+library(dplyr)
+
+# --- 1. Prepare Data for PURELY SPATIAL Scan ---
+# We use the 'ea_map_for_clustering' object (aggregated over the whole period).
+print("Preparing data for Purely Spatial Scan...")
+ea_centroids_utm <- ea_map_for_clustering %>%
+  st_transform(crs = 32628) %>%
+  st_centroid()
+
+coords_agg <- st_coordinates(ea_centroids_utm)
+cases_agg <- ea_map_for_clustering$total_death_count
+pop_agg <- ea_map_for_clustering$total_pop_person_months
+
+# --- 2. Prepare Data for SPACE-TIME Scan ---
+# We use the full panel dataset 'final_analytical_dataset'.
+print("Preparing data for Space-Time Scan...")
+# Ensure it's ordered by EA and then by month
+spacetime_data <- final_analytical_dataset %>%
+  arrange(EA_Code, month_start)
+
+# The function needs a matrix of cases where rows are EAs and columns are months
+cases_st <- spacetime_data %>%
+  dplyr::select(EA_Code, month_start, death_count) %>%
+  tidyr::pivot_wider(names_from = month_start, values_from = death_count) %>%
+   dplyr::select(-EA_Code) %>%
+  as.matrix()
+
+# It needs a similar matrix for population
+pop_st <- spacetime_data %>%
+  dplyr::select(EA_Code, month_start, u5_pop) %>%
+  tidyr::pivot_wider(names_from = month_start, values_from = u5_pop) %>%
+  dplyr::select(-EA_Code) %>%
+  as.matrix()
+
+```
+
+
+
+#kulldorff spatial scan
+
+```{r}
+# =============================================================================
+# SCRIPT: Perform Kulldorff-style Purely Spatial Scan Test using 'smerc'
+# =============================================================================
+# --- 1. Load the necessary library ---
+# install.packages("smerc") # Ensure you have a clean, up-to-date version
+library(smerc)
+library(sf)
+library(dplyr)
+# =============================================================================
+# PART I: PREPARE THE DATA FOR THE TEST
+# =============================================================================
+# The smerc::scan.test() function needs:
+# - Coordinates of the area centroids (a numeric matrix)
+# - Case counts (a numeric vector)
+# - Population counts (a numeric vector)
+# --- 1a. Get the coordinates of the EA centroids in UTM ---
+# We use the 'ea_map_for_clustering' object we've already prepared.
+print("Preparing data for smerc::scan.test()...")
+ea_centroids_utm <- ea_map_for_clustering %>%
+  st_transform(crs = 32628) %>% # Ensure UTM for meter-based distances
+  st_centroid()
+# The function needs a simple numeric matrix of X and Y coordinates.
+coords <- st_coordinates(ea_centroids_utm)
+# --- 1b. Extract the necessary data vectors ---
+# It's crucial that the order of these vectors matches the order of the 'coords' matrix.
+cases <- ea_map_for_clustering$total_death_count
+population <- ea_map_for_clustering$total_pop_person_months
+# =============================================================================
+# PART II: RUN THE KULLDORFF-STYLE SPATIAL SCAN TEST
+# =============================================================================
+print("--- Running Kulldorff-style Spatial Scan Test (smerc) ---")
+set.seed(123) # For reproducibility of the Monte Carlo simulations
+# --- Run the scan test ---
+# We specify the Poisson model for count data.
+# 'ubpop' is the upper bound on the cluster size, as a proportion of the total population.
+# 0.5 (or 50%) is the standard default.
+scan_test_result <- smerc::scan.test(
+  coords = coords,
+  cases = cases,
+  pop = population,
+  nsim = 999,      # Number of Monte Carlo simulations for p-values
+  ubpop = 0.5,     # Scan for clusters containing up to 50% of the population
+  alpha = 0.05     # Report clusters significant at the 5% level
+)
+# =============================================================================
+# PART III: INTERPRET AND VISUALIZE THE RESULTS
+# =============================================================================
+# --- 1. Print the summary of the results ---
+# This gives you a clean table of the significant clusters found.
+print("--- Kulldorff Scan Test Results ---")
+summary(scan_test_result)
+# The 'clusters' element of the result object contains detailed information
+# clusters_info <- scan_test_result$clusters
+# --- 2. Create a map of the most likely cluster ---
+
+# The first cluster in the list is the "most likely cluster".
+most_likely_cluster_eas <- scan_test_result$clusters[[1]]$locids
+# Add a new column to our spatial data frame to identify the cluster
+ea_map_for_clustering$kulldorff_cluster <- "Not in a significant cluster"
+ea_map_for_clustering$kulldorff_cluster[most_likely_cluster_eas] <- "Most Likely Cluster"
+# Convert to a factor for a clean plot legend
+ea_map_for_clustering$kulldorff_cluster <- factor(ea_map_for_clustering$kulldorff_cluster)
+# --- 3. Plot the map ---
+library(ggplot2)
+kulldorff_map <- ggplot(data = ea_map_for_clustering) +
+  geom_sf(aes(fill = kulldorff_cluster), color = "black", linewidth = 0.1) +
+  scale_fill_manual(
+    values = c("Most Likely Cluster" = "red", "Not in a significant cluster" = "grey85"),
+    name = "Kulldorff Scan Result"
+  ) +
+  labs(
+    title = "Primary High-Risk Cluster of Under-Five Mortality, Bombali Catchment",
+    subtitle = "Identified by the Kulldorff Spatial Scan Statistic",
+    caption = "Data Source: CHAMPS Sierra Leone. Aggregated over 2019-2024"
+  ) +
+  theme_void(base_size = 12) +
+  theme(legend.position = "bottom")
+print("--- Displaying Kulldorff Cluster Map ---")
+print(kulldorff_map)
+
+```
+
+
+
+#Save kulldorff map
+
+```{r}
+# --- Save the final figure ---
+ggsave("figures/kuldorff_figure.pdf", 
+       plot = kulldorff_map, 
+       width = 10, height = 7, dpi = 300)
+```
+
+
+
+
+
+#Kulldorff with base map
+
+```{r}
+# --- 3. Plot the map ---
+library(ggplot2)
+
+# This is the plotting code from your script
+kulldorff_map_final <- ggplot(data = ea_map_for_clustering) +
+  geom_sf(aes(fill = kulldorff_cluster), color = "black", linewidth = 0.1) +
+  
+  # --- Add a basemap for context ---
+  ggspatial::annotation_map_tile(type = "cartolight", zoom = 12, alpha = 0.7) +
+  
+  # Re-plot the data on top of the basemap
+  geom_sf(data = ea_map_for_clustering, aes(fill = kulldorff_cluster), 
+          color = "black", linewidth = 0.1, inherit.aes = FALSE) +
+  
+  scale_fill_manual(
+    values = c("Most Likely Cluster" = "red", "Not in a significant cluster" = "grey85"),
+    name = "Kulldorff Scan Result"
+  ) +
+  
+  # --- THIS IS THE REVISED PART ---
+  labs(
+    title = "Primary High-Risk Cluster of Under-Five Mortality, Bombali Catchment",
+    subtitle = "Identified by the Kulldorff Spatial Scan Statistic",
+    caption = "Data Source: CHAMPS Sierra Leone. Aggregated over 2019-2024"
+  ) +
+  
+  ggspatial::annotation_scale(location = "bl") +
+  ggspatial::annotation_north_arrow(location = "tr", style = ggspatial::north_arrow_fancy_orienteering) +
+
+  theme_void(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 16),
+    plot.subtitle = element_text(hjust = 0.5, size = 10)
+  )
+
+print("--- Displaying Kulldorff Cluster Map ---")
+print(kulldorff_map_final)
+```
+
+
+
+#Save kulldorff with base map 
+
+```{r}
+
+# --- Save the final figure ---
+ggsave("figures/kuldorff_figure_final.pdf", 
+       plot = kulldorff_map_final, 
+       width = 10, height = 7, dpi = 300)
+
+
+```
+
+
+
+
+
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create Final, Clean Kulldorff Summary Tables (Main and Appendix)
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(dplyr)
+library(knitr)
+library(kableExtra)
+library(sf)
+
+
+# =============================================================================
+# PART I: EXTRACT AND FORMAT CLUSTER INFORMATION
+# =============================================================================
+
+# --- 1. Get the list of significant clusters ---
+all_significant_clusters <- scan_test_result$clusters
+
+# --- 2. Create an empty list to store the detailed EA info for the appendix ---
+appendix_cluster_details <- list()
+
+if (length(all_significant_clusters) > 0) {
+  
+  # --- 3. Process the list of clusters into a clean data frame FOR THE MAIN TABLE ---
+  scan_summary_df <- bind_rows(lapply(1:length(all_significant_clusters), function(i) {
+    
+    cluster <- all_significant_clusters[[i]]
+    location_ids <- cluster$locids
+    
+    # --- Store the FULL list of EAs for the APPENDIX table ---
+    # We do this inside the loop. The '<<-' operator assigns it to the list outside the function.
+    appendix_cluster_details[[i]] <<- ea_map_for_clustering[location_ids, ] %>%
+      st_drop_geometry() %>%
+      select(EA_Code, village_name = FIRST_EA_N, CHIEFDOM_N) %>%
+      mutate(`Cluster Rank` = i)
+    
+    # --- Get and convert coordinates (this part is correct) ---
+    center_coords_utm <- cluster$centroid
+    center_point_utm <- st_point(c(center_coords_utm[1], center_coords_utm[2])) %>% st_sfc(crs = 32628)
+    center_point_wgs84 <- st_transform(center_point_utm, crs = 4326)
+    final_coords_wgs84 <- st_coordinates(center_point_wgs84)
+    center_lon <- final_coords_wgs84[1, "X"]
+    center_lat <- final_coords_wgs84[1, "Y"]
+
+    # Create the data frame for the MAIN table (without the long list of names)
+    data.frame(
+      `Cluster Rank` = i,
+      `Number of EAs` = length(location_ids), # Use the count instead of names
+      `Coordinates/radius` = paste0(
+        round(center_lat, 4), " N, ", round(center_lon, 4), " W, ",
+        round(cluster$radius / 1000, 2), " km"
+      ),
+      Population = round(cluster$pop),
+      Cases = cluster$cases,
+      `Expected` = round(cluster$expected, 1),
+      RR = round(cluster$rr, 2),
+      LRR = round(cluster$loglikrat, 2),
+      `P-value` = cluster$pvalue,
+      check.names = FALSE
+    )
+  }))
+  
+  # --- 4. Finalize and display the MAIN table ---
+  final_scan_summary_table <- scan_summary_df %>%
+    mutate(Years = "2019-2024") %>%
+    select(
+      Years, `Cluster Rank`, `Number of EAs`, `Coordinates/radius`,
+      Population, Cases, RR, LRR, `P-value`,  `Expected`
+    )
+
+  print("--- MAIN SUMMARY TABLE (for Results Chapter) ---")
+  
+my_scan_table =  kable(final_scan_summary_table, 
+        caption = "Significant Spatial Clusters of Under-Five Mortality Identified by the Kulldorff Scan Statistic",
+        booktabs = TRUE) %>%
+    kable_styling(bootstrap_options = "striped", full_width = FALSE)
+
+my_scan_table 
+  # --- 5. Create and display the APPENDIX table ---
+  appendix_table_df <- bind_rows(appendix_cluster_details) %>%
+    select(`Cluster Rank`, `EA Code` = EA_Code, `EA Name` = village_name, Chiefdom = CHIEFDOM_N) %>%
+    arrange(`Cluster Rank`, `EA Name`)
+   
+  print("--- APPENDIX TABLE (Detailed List of EAs in Clusters) ---")
+  
+my_scan_table_appendix = kable(appendix_table_df, 
+        caption = "Appendix Table X: List of all Enumeration Areas (EAs) contained within the significant spatial clusters.",
+        booktabs = TRUE) %>%
+    kable_styling(bootstrap_options = "striped", full_width = FALSE) %>%
+    # This collapses the rows for the Cluster Rank, making it very readable
+    collapse_rows(columns = 1, valign = "top")
+
+} else {
+  print("No statistically significant clusters were found at the specified alpha level.")
+}
+
+my_scan_table_appendix
+```
+
+
+
+
+
+#Saving my scan table for 2019-2024
+
+```{r}
+
+# --- 3. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+table_pdf1 <- paste0(output_folder_tables, "my_scan_cluster_table.pdf")
+
+# --- 4. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot.
+save_kable(
+  x = my_scan_table,
+  file = table_pdf1,
+  zoom = 2, # Increase zoom for a higher-resolution final image
+  # (Optional) Add a border around the table image
+  # container.padding = "20px", container.border.width = "2px", container.border.color = "black"
+)
+
+```
+
+
+
+
+#Save appendix table for 2019-2024 with ea's name
+
+```{r}
+# --- 3. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+table_pdf2 <- paste0(output_folder_tables, "my_scan_cluster_appendix.pdf")
+
+# --- 4. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot.
+save_kable(
+  x = my_scan_table_appendix,
+  file = table_pdf2,
+  zoom = 2, # Increase zoom for a higher-resolution final image
+  # (Optional) Add a border around the table image
+  # container.padding = "20px", container.border.width = "2px", container.border.color = "black"
+)
+
+```
+
+
+
+
+
+#Year by year kulldorff analysis
+
+```{r}
+
+
+# =============================================================================
+# SCRIPT: Perform Year-by-Year Kulldorff Spatial Scan (Definitive Version)
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(smerc)
+library(sf)
+library(dplyr)
+library(knitr)
+library(kableExtra)
+library(lubridate)
+
+# =============================================================================
+# PART I: PREPARE THE STATIC DATA (COORDINATES) (This part is correct)
+# =============================================================================
+print("Preparing coordinate data...")
+ea_centroids_utm <- ea_map_for_clustering %>%
+  st_transform(crs = 32628) %>%
+  st_centroid()
+coords <- st_coordinates(ea_centroids_utm)
+
+# =============================================================================
+# PART II: LOOP THROUGH YEARS, RUN SCAN, AND COLLECT RESULTS (Corrected)
+# =============================================================================
+
+years_to_analyze <- c(2019, 2020, 2021, 2022, 2023, 2024) # Removed anomalous 2020
+yearly_scan_results <- list()
+
+for (year in years_to_analyze) {
+  print(paste("--- Running Spatial Scan for Year:", year, "---"))
+  
+  # --- a. Prepare the data for THIS year ---
+  yearly_summary <- final_analytical_dataset %>%
+    filter(lubridate::year(month_start) == year) %>%
+    group_by(EA_Code) %>%
+    summarise(
+      total_death_count = sum(death_count, na.rm = TRUE), # Corrected variable name
+      total_pop_person_months = sum(u5_pop, na.rm = TRUE)
+    ) %>%
+    
+    # --- THIS IS THE KEY FIX ---
+    # Ensure the EA_Code is a character before the join
+    mutate(EA_Code = as.character(EA_Code))
+    # --- END OF FIX ---
+  
+  # Ensure the data is in the same order as our coordinates
+  # We also ensure the base data frame's key is a character
+  yearly_data_ordered <- ea_map_for_clustering %>%
+    st_drop_geometry() %>% 
+    select(EA_Code) %>%
+    mutate(EA_Code = as.character(EA_Code)) %>% # Safety conversion
+    left_join(yearly_summary, by = "EA_Code") %>%
+    mutate(across(-EA_Code, ~ifelse(is.na(.), 0, .))) # Corrected mutate
+  
+  cases_year <- yearly_data_ordered$total_death_count
+  pop_year <- yearly_data_ordered$total_pop_person_months
+  
+  # --- b. Run the scan test for this year (This part is correct) ---
+  set.seed(year)
+  scan_result_year <- smerc::scan.test(
+    coords = coords, cases = cases_year, pop = pop_year,
+    nsim = 999, ubpop = 0.5, alpha = 0.10
+  )
+  
+  
+  # --- c. Extract and format the most likely cluster ---
+  if (length(scan_result_year$clusters) > 0) {
+    most_likely_cluster <- scan_result_year$clusters[[1]]
+    
+   
+    location_ids <- most_likely_cluster$locids
+    ea_codes_in_cluster <- ea_map_for_clustering$EA_Code[location_ids]
+    
+    # --- CONVERT COORDINATES (This is correct) ---
+    center_coords_utm <- most_likely_cluster$centroid
+    center_point_utm <- st_as_sf(data.frame(x = center_coords_utm[1,1], y = center_coords_utm[1,2]),
+                                 coords = c("x", "y"), crs = 32628)
+    center_point_wgs84 <- st_transform(center_point_utm, crs = 4326)
+    final_coords_wgs84 <- st_coordinates(center_point_wgs84)
+    center_lon <- final_coords_wgs84[1, "X"]
+    center_lat <- final_coords_wgs84[1, "Y"]
+
+  
+    yearly_scan_results[[as.character(year)]] <- data.frame(
+      Years = year,
+      Clusters = "1*",
+      `Enumeration areas (clusters) detected` = paste(ea_codes_in_cluster, collapse = ", "),
+      `Coordinates/radius` = paste0(
+        round(center_lat, 6), " N, ", 
+        round(center_lon, 6), " W, ",
+        round(most_likely_cluster$radius / 1000, 2), " km" # Correct name is 'radius'
+      ),
+      Population = round(most_likely_cluster$pop),
+      Cases = most_likely_cluster$cases,
+      RR = round(most_likely_cluster$rr, 2), # Correct name is 'rr'
+      LRR = round(most_likely_cluster$loglikrat, 2), # Correct name is 'loglikrat'
+      `P value` = most_likely_cluster$pvalue, # Correct name is 'pvalue'
+      check.names = FALSE
+    )
+  }
+}
+
+# --- 5. Combine all the yearly results into one final table ---
+final_yearly_scan_table <- bind_rows(yearly_scan_results)
+
+
+
+# =============================================================================
+# PART III: DISPLAY THE FINAL TABLE (DEFINITIVE VERSION)
+# =============================================================================
+
+print("--- Final Summary of Most Likely Cluster by Year ---")
+
+# --- 1. THIS IS THE KEY FIX: Create the caption with the note included ---
+table_caption_with_note <- paste(
+  "Table 4.X: Most Likely Clusters of Under-Five Mortality by Year.",
+  "Note: * Primary clusters. LLR, log-likelihood ratio; RR, relative risk."
+)
+
+# --- 2. Create the final kable object ---
+# We have removed the footnote() call entirely.
+final_table_formatted <- kable(
+  final_yearly_scan_table,
+  caption = table_caption_with_note, # Use our combined caption string
+  booktabs = TRUE,
+  align = "l"
+) %>%
+  
+  # Apply general styling
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE,
+    position = "center"
+  ) %>%
+  
+  # Make the text-heavy columns wider
+  column_spec(3, width = "6cm") %>%
+  column_spec(4, width = "4cm")
+
+
+# --- Display the final, formatted table ---
+final_table_formatted
+
+```
+
+
+#Save the year by year kulldorff table
+
+```{r}
+
+# --- 3. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+table_pdf3 <- paste0(output_folder_tables, "cluster_table_yearly.pdf")
+
+# --- 4. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot.
+save_kable(
+  x = final_table_formatted,
+  file = table_pdf3,
+  zoom = 2, # Increase zoom for a higher-resolution final image
+  # (Optional) Add a border around the table image
+  # container.padding = "20px", container.border.width = "2px", container.border.color = "black"
+)
+
+```
+
+
+
+
+
+
+
+
+#Year by year kulldorff and it's appendix table
+
+```{r}
+
+# =============================================================================
+# SCRIPT: Perform Year-by-Year Scan and Create BOTH Summary and Appendix Tables
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(smerc)
+library(sf)
+library(dplyr)
+library(knitr)
+library(kableExtra)
+library(lubridate)
+
+# =============================================================================
+# PART I: LOOP THROUGH YEARS AND RUN SCAN (Corrected Logic)
+# =============================================================================
+
+# --- Assume 'ea_map_for_clustering' and 'final_analytical_dataset' are ready ---
+# --- Assume 'coords' is the matrix of EA centroids ---
+
+years_to_analyze <- c(2019, 2020, 2021, 2022, 2023, 2024) 
+
+# --- THIS IS THE KEY CHANGE ---
+# We will now store the ENTIRE result object for each year
+yearly_smerc_results <- list() 
+
+for (year in years_to_analyze) {
+  print(paste("--- Running Spatial Scan for Year:", year, "---"))
+  
+  # --- a. Prepare the data for THIS year ---
+  yearly_summary <- final_analytical_dataset %>%
+    filter(lubridate::year(month_start) == year) %>%
+    group_by(EA_Code) %>%
+    summarise(
+      total_death_count = sum(death_count, na.rm = TRUE), # Corrected variable name
+      total_pop_person_months = sum(u5_pop, na.rm = TRUE)
+    ) %>%
+    
+    # --- THIS IS THE KEY FIX ---
+    # Ensure the EA_Code is a character before the join
+    mutate(EA_Code = as.character(EA_Code))
+    # --- END OF FIX ---
+  
+  # Ensure the data is in the same order as our coordinates
+  # We also ensure the base data frame's key is a character
+  yearly_data_ordered <- ea_map_for_clustering %>%
+    st_drop_geometry() %>% 
+    select(EA_Code) %>%
+    mutate(EA_Code = as.character(EA_Code)) %>% # Safety conversion
+    left_join(yearly_summary, by = "EA_Code") %>%
+    mutate(across(-EA_Code, ~ifelse(is.na(.), 0, .))) # Corrected mutate
+  
+  cases_year <- yearly_data_ordered$total_death_count
+  pop_year <- yearly_data_ordered$total_pop_person_months
+  
+  # --- b. Run the scan test for this year (This part is correct) ---
+  set.seed(year)
+  scan_result_year <- smerc::scan.test(
+    coords = coords, cases = cases_year, pop = pop_year,
+    nsim = 999, ubpop = 0.5, alpha = 0.10
+  )
+  
+  
+  # --- c. Store the RAW result object ---
+  yearly_smerc_results[[as.character(year)]] <- scan_result_year
+}
+
+
+# =============================================================================
+# PART II: CREATE THE MAIN SUMMARY TABLE
+# =============================================================================
+
+
+# Create an empty list to store the formatted row for each year's top cluster
+main_table_rows <- list()
+
+# Loop through the results for each year
+for (year_str in names(yearly_smerc_results)) {
+  
+  # Get the full smerc result object for the current year
+  scan_result_year <- yearly_smerc_results[[year_str]]
+  
+  # Check if any significant clusters were found for this year
+  if (length(scan_result_year$clusters) > 0) {
+    
+    # --- a. Select only the MOST LIKELY cluster (it's always the first in the list) ---
+    most_likely_cluster <- scan_result_year$clusters[[1]]
+    
+    # --- b. Extract the EA codes for the cluster ---
+    location_ids <- most_likely_cluster$locids
+    ea_codes_in_cluster <- ea_map_for_clustering$EA_Code[location_ids]
+    
+    # --- c. Get and convert the center coordinates to Lat/Lon ---
+    center_coords_utm <- most_likely_cluster$centroid
+    center_point_utm <- st_point(c(center_coords_utm[1], center_coords_utm[2])) %>% 
+      st_sfc(crs = 32628)
+    center_point_wgs84 <- st_transform(center_point_utm, crs = 4326)
+    final_coords_wgs84 <- st_coordinates(center_point_wgs84)
+    center_lon <- final_coords_wgs84[1, "X"]
+    center_lat <- final_coords_wgs84[1, "Y"]
+
+    # --- d. Create the one-row data frame for this year's top cluster ---
+    main_table_rows[[year_str]] <- data.frame(
+      Years = as.numeric(year_str),
+      Clusters = "1*", # As per your reference, indicating the primary cluster
+      `Enumeration areas (clusters) detected` = paste(ea_codes_in_cluster, collapse = ", "),
+      `Coordinates/radius` = paste0(
+        round(center_lat, 6), " N, ", 
+        round(center_lon, 6), " W, ",
+        round(most_likely_cluster$radius / 1000, 2), " km"
+      ),
+      Population = round(most_likely_cluster$pop),
+      Cases = most_likely_cluster$cases,
+      RR = round(most_likely_cluster$rr, 2),
+      LRR = round(most_likely_cluster$loglikrat, 2),
+      `P value` = most_likely_cluster$pvalue,
+      check.names = FALSE
+    )
+  }
+}
+
+# --- Combine all the yearly rows into one final data frame ---
+final_yearly_scan_table <- bind_rows(main_table_rows)
+
+# --- Create the final, formatted kable object ---
+if (!is.null(final_yearly_scan_table) && nrow(final_yearly_scan_table) > 0) {
+
+  table_caption_with_note <- paste(
+    "Table 4.X: Most Likely Spatial Clusters of Under-Five Mortality by Year.",
+    "Note: * Primary cluster. LLR, log-likelihood ratio; RR, relative risk."
+  )
+  
+  final_table_formatted <- kable(
+    final_yearly_scan_table,
+    caption = table_caption_with_note,
+    booktabs = TRUE,
+    align = "l"
+  ) %>%
+    kable_styling(
+      bootstrap_options = c("striped", "hover", "condensed"),
+      full_width = FALSE,
+      position = "center"
+    ) %>%
+    column_spec(3, width = "6cm") %>%
+    column_spec(4, width = "4cm")
+  
+  # --- Display the final, formatted table ---
+  print(final_table_formatted)
+
+} else {
+  print("No significant most likely clusters found to create the main summary table.")
+}
+
+# =============================================================================
+# PART III: CREATE THE APPENDIX TABLE (This part will now work)
+# =============================================================================
+
+appendix_details_annual <- list()
+if (length(yearly_smerc_results) > 0) {
+  for (year_str in names(yearly_smerc_results)) {
+    # Get the result object for this year
+    scan_result_year <- yearly_smerc_results[[year_str]]
+    
+    # Get all significant clusters for this year
+    annual_clusters <- scan_result_year$clusters
+    
+    if (length(annual_clusters) > 0) {
+      # Loop through ALL significant clusters found this year
+      for (i in 1:length(annual_clusters)) {
+        cluster <- annual_clusters[[i]]
+        location_ids <- cluster$locids
+        
+        eas_in_cluster <- ea_map_for_clustering[location_ids, ] %>%
+          st_drop_geometry() %>%
+          select(EA_Code, village_name = FIRST_EA_N, CHIEFDOM_N) %>%
+          # Add columns to identify the YEAR and the Cluster Rank for that year
+          mutate(Year = as.numeric(year_str), `Cluster Rank` = i)
+          
+        appendix_details_annual[[paste(year_str, i)]] <- eas_in_cluster
+      }
+    }
+  }
+ 
+  appendix_table_annual <- bind_rows(appendix_details_annual) %>%
+    select(Year, `Cluster Rank`, `EA Code` = EA_Code, `EA Name` = village_name, Chiefdom = CHIEFDOM_N) %>%
+    arrange(Year, `Cluster Rank`, `EA Name`)
+
+  # --- Generate the kable for the Appendix ---
+  appendix_table_yearly_kable <- kable(
+    appendix_table_annual,
+    caption = "Detailed Composition of Annual Spatial Clusters",
+    label = "tab:appendix_annual_clusters",
+    booktabs = TRUE,
+    longtable = TRUE
+  ) %>%
+    kable_styling(latex_options = c("striped", "repeat_header")) %>%
+    collapse_rows(columns = 1:2, valign = "top")
+    
+  print(appendix_table_yearly_kable)
+}
+
+```
+
+
+#save year by year kulldorff and its appendix table
+
+```{r}
+# --- 3. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+table_pdf4 <- paste0(output_folder_tables, "cluster_table_yearly_real.pdf")
+
+# --- 4. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot.
+save_kable(
+  x = final_table_formatted,
+  file = table_pdf4,
+  zoom = 2, # Increase zoom for a higher-resolution final image
+  # (Optional) Add a border around the table image
+  # container.padding = "20px", container.border.width = "2px", container.border.color = "black"
+)
+
+
+
+
+
+
+# --- 3. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+table_pdf5 <- paste0(output_folder_tables, "cluster_table_yearly_appendix.pdf")
+
+# --- 4. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot.
+save_kable(
+  x = appendix_table_yearly_kable,
+  file = table_pdf5,
+  zoom = 2, # Increase zoom for a higher-resolution final image
+  # (Optional) Add a border around the table image
+  # container.padding = "20px", container.border.width = "2px", container.border.color = "black"
+)
+
+
+
+
+```
+
+
+
+
+
+#Lisa clustering table
+
+```{r}
+
+# --- Create the Appendix Table for LISA Clusters ---
+lisa_appendix_table_df <- ea_map_for_clustering %>%
+  st_drop_geometry() %>%
+  # Filter for only the significant EAs
+  filter(cluster_type != "Not Significant") %>%
+  # Select the key columns
+  select(
+    `Cluster Type` = cluster_type,
+    `EA Code` = EA_Code,
+    `EA Name` = FIRST_EA_N,
+    Chiefdom = CHIEFDOM_N,
+    `Smoothed Rate` = eb_rate,
+    `Local Moran's I` = lisa_I,
+    `FDR p-value` = lisa_p_fdr
+  ) %>%
+  # Arrange for readability
+  arrange(`Cluster Type`, desc(`Smoothed Rate`))
+
+# --- Display the formatted kable ---
+library(knitr)
+library(kableExtra)
+Lisa_cluster_appendix = kable(
+  lisa_appendix_table_df,
+  caption = "Appendix Table X: Detailed List of EAs in Significant LISA Clusters",
+  booktabs = TRUE,
+  longtable = TRUE,
+  digits = 3
+) %>%
+  kable_styling(latex_options = c("striped", "repeat_header")) %>%
+  # Collapse the rows for 'Cluster Type' for a very clean look
+  collapse_rows(columns = 1, valign = "top")
+
+
+Lisa_cluster_appendix
+```
+
+
+
+
+
+
+#Save LISA clustering table
+```{r}
+# --- 3. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+table_pdf6 <- paste0(output_folder_tables, "Lisa_cluster_appendix.pdf")
+
+# --- 4. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot.
+save_kable(
+  x = Lisa_cluster_appendix,
+  file = table_pdf6,
+  zoom = 2, # Increase zoom for a higher-resolution final image
+  )
+```
+
+
+
+
+
