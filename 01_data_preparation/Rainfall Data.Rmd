@@ -1,0 +1,163 @@
+---
+title: "Rainfall data-CHIRPS"
+author: "Grace"
+date: "2025-07-16"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+```{r}
+# --- Step 1: Load All Necessary Libraries ---
+library(sf)          # For handling shapefiles and spatial data
+library(dplyr)       # For data manipulation
+library(stringr)     # For text manipulation (used in your loading code)
+library(lubridate)   # For working with dates
+library(ggplot2)    # For plotting
+library(purrr)
+library(terra)       # For handling raster data (like NetCDF files)
+library(tidyr)       # For data tidying (pivoting from wide to long)
+library(tidyverse) # Includes dplyr, tidyr, stringr, purrr, readr)
+library(readr)       # For reading and writing CSV files
+```
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Load EA Shapefiles and Extract Monthly CHIRPS Rainfall
+# =============================================================================
+
+# =============================================================================
+# PART I: LOAD AND PREPARE SPATIAL DATA
+# =============================================================================
+
+# --- STEP 1: Read and Combine the 18 Cluster Shapefiles ---
+folder_path <- "./Updated Cluster/"
+shapefiles <- list.files(folder_path, pattern = "\\.shp$", full.names = TRUE)
+
+# Define the columns you want to keep. It's safer to only include columns that
+# you know exist in ALL shapefiles to avoid errors with `select`.
+# The geometry column will be kept automatically by sf.
+common_cols <- c("OBJECTID", "EA", "FIRST_EA_N", "SECT_NAME", "SECT_CODE", 
+                 "CHIEFDOM_C", "CHIEFDOM_N", "DCODE", "DNAME", 
+                 "REGION_COD", "REGION_NAM", "LOC_NAME", 
+                 "EACODE", "LOC_NAMEs", "Shape_Leng", "Shape_Area")
+
+cluster_list <- lapply(shapefiles, function(path) {
+  tryCatch({
+    cluster_sf <- st_read(path, quiet = TRUE)
+    cluster_id_from_filename <- str_extract(basename(path), "\\d+")
+    
+    # Select only the columns that actually exist in this file
+    cols_to_select <- intersect(common_cols, names(cluster_sf))
+    
+    cluster_sf %>%
+      select(all_of(cols_to_select)) %>%
+      mutate(cluster_id = as.integer(cluster_id_from_filename))
+    
+  }, error = function(e) {
+    message("⚠️ Failed to process: ", basename(path), " - ", e$message)
+    return(NULL)
+  })
+})
+
+# Combine all valid sf objects into one
+all_clusters_raw <- bind_rows(purrr::compact(cluster_list))
+
+# --- STEP 2: Create a Clean, Unique EA Reference Object ---
+ea_boundaries_sf <- all_clusters_raw %>%
+  rename(EA_Code = EA) %>%
+  distinct(EA_Code, .keep_all = TRUE) %>%
+  st_make_valid() # Clean geometries
+
+print(paste("Successfully loaded and combined", nrow(ea_boundaries_sf), "unique EAs."))
+
+# =============================================================================
+# PART II: EXTRACT RAINFALL DATA FROM ALL DOWNLOADED TIF FILES
+# =============================================================================
+
+# --- STEP 3: Prepare Centroids for Extraction ---
+# It is CRITICAL to do this just once before the loop.
+print("Preparing EA centroids in WGS84 (lat/lon)...")
+ea_centroids_wgs84 <- ea_boundaries_sf %>%
+  select(EA_Code, geometry) %>% # Keep only the ID and geometry for a clean object
+  st_centroid() %>%
+  st_transform(crs = 4326) # Transform to WGS84 (EPSG:4326)
+
+# --- STEP 4: List CHIRPS Files ---
+chirps_dir <- "./CHIRPS (Rainfall) DATA/" 
+chirps_files <- list.files(chirps_dir, pattern = "\\.tif$", full.names = TRUE)
+
+# Filter for your study period just in case other files are in the folder
+chirps_files <- chirps_files[str_detect(basename(chirps_files), "2019|2020|2021|2022|2023|2024")]
+
+# --- STEP 5: Loop through each file and extract data ---
+rainfall_results_list <- map(chirps_files, function(file_path) {
+  
+  message("📦 Processing: ", basename(file_path))
+  
+  date_string <- str_extract(basename(file_path), "\\d{4}\\.\\d{2}")
+  month_start <- ymd(paste0(str_replace(date_string, "\\.", "-"), "-01"))
+  r <- rast(file_path)
+
+  # --- CORRECTION AND EXPLANATION ---
+  # 'terra::extract' expects a SpatVector, not an sf object.
+  # We convert our sf centroids to a SpatVector right before extraction.
+  # Also, the CRS of the points and raster should ideally match.
+  # Since CHIRPS is in WGS84, our WGS84 centroids are correct.
+  
+  results_for_month <- ea_centroids_wgs84 %>%
+    mutate(
+      month_start = month_start,
+      total_monthly_rainfall_mm = as.numeric(terra::extract(r, vect(.), ID = FALSE)[[1]])
+    ) %>%
+    st_drop_geometry()
+  
+  return(results_for_month)
+})
+
+# --- STEP 6: Combine all the monthly results into one big data frame ---
+rainfall_final_panel <- bind_rows(rainfall_results_list)
+
+# =============================================================================
+# PART III: CHECK AND SAVE THE FINAL DATA
+# =============================================================================
+
+print("Processing complete. Preview of the final rainfall panel:")
+head(rainfall_final_panel)
+
+# Arrange the final data for readability
+rainfall_final_panel <- rainfall_final_panel %>%
+  arrange(EA_Code, month_start)
+
+# Final checks
+print(paste("Total rows in final dataset:", nrow(rainfall_final_panel)))
+print(paste("Number of NAs in rainfall data:", sum(is.na(rainfall_final_panel$total_monthly_rainfall_mm))))
+
+# Save the final, complete panel dataset
+processed_data_folder <- "processed_data/"
+dir.create(processed_data_folder, showWarnings = FALSE)
+output_csv_path <- paste0(processed_data_folder, "monthly_rainfall_panel_2019_2024.csv")
+write_csv(rainfall_final_panel, file = output_csv_path)
+
+print(paste("✅ Done! Saved to", output_csv_path))
+
+
+
+
+```
+
+
+
+
+
+
+
+
+
+
