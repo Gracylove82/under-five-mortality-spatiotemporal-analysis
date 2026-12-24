@@ -1,0 +1,483 @@
+---
+title: "Joining my Data"
+author: "Grace"
+date: "2025-07-18"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r, warning=FALSE, message=FALSE}
+library(readxl)
+library(sf)
+library(dplyr)
+library(stringr)
+library(lubridate) # For date functions
+library(purrr) # Often used with tidyr for list operations, though not explicitly here
+library(INLA)  # For the modeling
+library(sf)
+library(spdep) # For creating the neighborhood graph
+library(stringr)
+library(readr)
+library(tidyr) # For pivot_wider and unnest
+
+
+```
+
+
+
+```{r}
+# --- Step 1: Load and Combine Your Cluster Shapefiles ---
+# Your excellent code for reading multiple shapefiles.
+
+folder_path <- "./Updated Cluster/"
+
+# Define common columns
+common_cols <- c("OBJECTID", "EA", "FIRST_EA_N", "SECT_NAME", "SECT_CODE", 
+                 "CHIEFDOM_C", "CHIEFDOM_N", "DCODE", "DNAME", 
+                 "REGION_COD", "REGION_NAM", "LOC_NAME", 
+                 "EACODE", "LOC_NAMEs", "Shape_Leng", "Shape_Area", "geometry")
+
+
+# List all shapefiles in the folder
+shapefiles <- list.files(folder_path, pattern = "\\.shp$", full.names = TRUE)
+
+# Read and process each shapefile
+cluster_list <- lapply(shapefiles, function(path) {
+  cluster_sf <- st_read(path, quiet = TRUE)
+  
+  # Add cluster ID from filename
+ cluster_id <- str_extract(basename(path), "\\d+")
+  cluster_sf <- cluster_sf %>%
+    dplyr::select(all_of(common_cols)) %>%
+    mutate(cluster_id = as.integer(cluster_id))
+  
+  return(cluster_sf)
+})
+
+# Combine all clusters into a single sf object
+all_clusters_raw <- bind_rows(cluster_list)
+
+
+# --- Step 2: Prepare the Main EA Boundaries Object ---
+# This is a crucial cleaning step to create our final reference map object.
+
+ea_boundaries_sf <- all_clusters_raw %>%
+  # RENAME the column containing the unique 509 EA codes to 'EA_Code' for consistency
+  # Based on your description, this is the 'EA' column.
+  rename(EA_Code = EA) %>%
+  
+  # SELECT only the columns we absolutely need for the spatial analysis
+  # This keeps the object clean and small.
+  dplyr::select(EA_Code, cluster_id, geometry) %>%
+  
+  # VALIDATE that we have 509 unique EAs
+  dplyr::distinct(EA_Code, .keep_all = TRUE)
+
+# Check our work
+print(paste("Total unique EAs loaded:", nrow(ea_boundaries_sf)))
+# This should print 509 or a number very close to it.
+
+# It's also critical to ensure the CRS is set correctly and is a PROJECTED CRS
+# for neighborhood calculations. Let's check and transform if needed.
+if (st_is_longlat(ea_boundaries_sf)) {
+  print("CRS is geographic (lat/lon). Transforming to UTM Zone 28N...")
+  ea_boundaries_sf <- st_transform(ea_boundaries_sf, crs = 32628) # EPSG for UTM 28N
+}
+print("Final CRS of the EA boundaries:")
+st_crs(ea_boundaries_sf)
+
+
+# --- Step 3: Create the Spatial Neighborhood Graph ---
+# Now this step will work because 'ea_boundaries_sf' exists.
+
+# First, find the neighbors for each EA polygon
+nb <- poly2nb(ea_boundaries_sf, queen = TRUE)
+
+# Convert the neighborhood list to a graph format that INLA can read
+nb2INLA("ea_graph.adj", nb)
+# This creates a file named 'ea_graph.adj' in your working directory.
+
+
+# --- The rest of your script for modeling will now work ---
+# For example, when y# all_eas <- unique(ea_boundaries_sf$EA_Code)
+# ... etc. ...ou define the INLA formula, you will use:
+# f(area_idx, model = "bym2", graph = "ea_graph.adj", ... )
+
+# And when you create your master grid, you will use the EA_Code from this object:
+all_eas <- unique(ea_boundaries_sf$EA_Code)
+#all_eas
+```
+
+
+```{r}
+
+```
+
+
+```{r}
+# =============================================================================
+# STEP 1: Spatially Assign EA Codes to CHAMPS Deaths
+# =============================================================================
+# Rationale: The CHAMPS data contains point locations (lat/lon), but our unit of
+# analysis is the EA polygon. A spatial join is required to assign the correct
+# EA identifier to each death record based on its geographic location.
+
+
+# =============================================================================
+# STEP 1: Spatially Assign EA Codes to CHAMPS Deaths (ROBUST METHOD)
+# =============================================================================
+
+print("Step 1: Assigning EA Codes to each death record using a robust method...")
+
+# --- 1a. Ensure both layers are in the same Projected CRS ---
+target_crs_utm <- "EPSG:32628" # UTM Zone 28N
+
+ea_boundaries_utm <- st_transform(ea_boundaries_sf, crs = target_crs_utm)
+
+bombali_sf <- my_df_real %>%
+  filter(!is.na(geolat) & !is.na(geolong)) %>%
+  st_as_sf(coords = c("geolong", "geolat"), crs = 4326) %>%
+  st_transform(crs = target_crs_utm)
+
+# --- 1b. Perform the robust spatial join ---
+# st_join with the 'join = st_nearest_feature' argument will find the closest
+# polygon for every point. This ensures every point gets an EA Code.
+champs_with_ea <- st_join(bombali_sf, ea_boundaries_utm, join = st_nearest_feature)
+
+# --- 1c. Verification ---
+# Now, let's check for unassigned deaths. This number should be 0.
+unmatched_deaths <- sum(is.na(champs_with_ea$EA_Code))
+if (unmatched_deaths > 0) {
+  warning(paste("CRITICAL WARNING:", unmatched_deaths, "deaths could still not be assigned to an EA."))
+} else {
+  print("Success! All death records have been assigned to an EA.")
+}
+```
+
+
+
+
+
+```{r}
+
+View(champs_with_ea)
+```
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Final Integration of All Datasets
+# =============================================================================
+
+# =============================================================================
+# STEP 1: Aggregate the CHAMPS Death Counts
+# =============================================================================
+# We start with 'champs_with_ea' which is the output of the robust spatial join.
+
+print("Aggregating death counts by EA and month...")
+
+champs_deaths_monthly <- champs_with_ea %>%
+  # Create a 'month_start' column for grouping
+  mutate(month_start = floor_date(as.Date(date_of_death), "month")) %>%
+  # Drop the geometry for non-spatial aggregation
+  st_drop_geometry() %>%
+  # Group by our spatial and temporal units, then count
+  group_by(EA_Code, month_start) %>%
+  summarise(death_count = n(), .groups = 'drop')
+
+
+# --- Step 2: VERIFICATION ---
+# Sum the 'death_count' column in the new aggregated data frame.
+# The result should be equal to the total number of rows in the original data.
+
+total_aggregated_deaths <- sum(champs_deaths_monthly$death_count)
+
+print("--- Verification Step ---")
+print(paste("Total number of deaths in original data:", nrow(champs_with_ea)))
+print(paste("Sum of counts in the aggregated data:", total_aggregated_deaths))
+
+
+# =============================================================================
+# STEP 2: Start with the Population Data as the Master Grid
+# =============================================================================
+# Your 'final_u5_population_data' already has the perfect structure:
+# one row for every EA for every month.
+
+# Let's rename it for clarity.
+final_u5_population_data = read_csv("./Final_u5_population.csv")
+master_grid <- final_u5_population_data
+
+
+# =============================================================================
+# STEP 3: Join the Death Counts into the Master Grid
+# =============================================================================
+print("Joining aggregated death counts to the master grid...")
+
+# Let's verify the data types before the fix
+# str(master_grid$EA_Code)         # This would show 'num' or 'dbl'
+# str(champs_deaths_monthly$EA_Code) # This would show 'chr' or 'Factor'
+
+# --- THE FIX: Convert the EA_Code in master_grid to character ---
+master_grid_fixed <- master_grid %>%
+  mutate(EA_Code = as.character(EA_Code))
+
+# --- Now, perform the join using the fixed master grid ---
+analytical_grid_with_deaths <- master_grid_fixed %>%
+  left_join(champs_deaths_monthly, by = c("EA_Code", "month_start")) %>%
+  # The join creates NAs for EA-months with no deaths. Replace these with 0.
+  mutate(death_count = ifelse(is.na(death_count), 0, death_count))
+
+
+# --- Verification ---
+# Check the first few rows to ensure the join worked and death_count is present
+print("Preview of the grid after joining death counts:")
+head(analytical_grid_with_deaths)
+#View(analytical_grid_with_deaths)
+#sum(analytical_grid_with_deaths$death_count)
+
+# Check the data type of the final EA_Code column
+print("Data type of EA_Code in the final joined data:")
+str(analytical_grid_with_deaths$EA_Code) # Should now be 'chr'
+
+
+
+
+# =============================================================================
+# STEP 5: Join Environmental and Other Data and Finalize
+# =============================================================================
+# Now you can proceed to join your rainfall, temperature, and any other data
+# to the 'analytical_grid_with_deaths' object as we've discussed before.
+
+# final_analytical_dataset <- analytical_grid_with_deaths %>%
+#   left_join(monthly_rainfall_panel, by = c("EA_Code", "month_start")) %>%
+#   left_join(monthly_temperature_data, by = c("EA_Code", "month_start")) %>%
+#   ... etc.
+```
+
+
+
+
+
+```{r}
+# =============================================================================
+# STEP 4: Quality Control Check (Corrected and Simplified)
+# =============================================================================
+# Rationale: To validate the spatial join and the integrity of the EA codes,
+# we will compare the EA/village name from the original shapefile attributes
+# with the village name provided in the HDSS population data for each EA Code.
+
+print("--- Performing Quality Control: Comparing EA/Village Names ---")
+
+# --- 1. Create a lookup table from the HDSS data ---
+# This links each EA_Code to its village_name.
+# We start with your final population data frame.
+hdss_name_lookup <- final_u5_population_data %>%
+  # Ensure EA_Code is character for a clean join
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  # Get one unique row for each EA
+  dplyr::distinct(EA_Code, .keep_all = TRUE) %>%
+  # Keep only the ID and the name
+  dplyr::select(EA_Code, hdss_village_name = village_name)
+
+# --- 2. Create a lookup table from the original Shapefile data ---
+# This links each EA_Code to its FIRST_EA_N.
+# We use 'all_clusters_raw' because you confirmed it has all the columns.
+shapefile_name_lookup <- all_clusters_raw %>%
+  # Use the same renaming and cleaning logic as before
+  rename(EA_Code = EA) %>%
+  dplyr::distinct(EA_Code, .keep_all = TRUE) %>%
+  # Drop geometry as we only need the attribute table
+  st_drop_geometry() %>%
+  # Keep only the ID and the name
+  dplyr::select(EA_Code, shapefile_ea_name = FIRST_EA_N)
+
+# --- 3. Join the two lookup tables and compare the names ---
+# This is a much cleaner way to perform the check.
+qc_check_df <- hdss_name_lookup %>%
+  left_join(shapefile_name_lookup, by = "EA_Code") %>%
+  # Handle potential NAs in names before comparison to avoid errors
+  mutate(
+    hdss_village_name = ifelse(is.na(hdss_village_name), "", hdss_village_name),
+    shapefile_ea_name = ifelse(is.na(shapefile_ea_name), "", shapefile_ea_name),
+    # Check for mismatches (ignoring case differences for robustness)
+    name_mismatch = (tolower(hdss_village_name) != tolower(shapefile_ea_name))
+  )
+
+# --- 4. Summarize and report the QC check results ---
+mismatch_summary <- table(qc_check_df$name_mismatch, useNA = "ifany")
+print(mismatch_summary)
+
+# Provide a more user-friendly summary message
+if ("TRUE" %in% names(mismatch_summary)) {
+  num_mismatched <- mismatch_summary[["TRUE"]]
+  print(paste("QC Result:", num_mismatched, "out of", nrow(qc_check_df), "EAs have mismatched names."))
+  # You might want to view the mismatches to see if they are minor typos or major errors
+  # View(qc_check_df %>% filter(name_mismatch == TRUE))
+} else {
+  print("✅ QC SUCCESS: All EA names match between HDSS and shapefile data.")
+}
+
+# A small number of mismatches is expected due to different naming conventions
+# or typos (e.g., "St. John" vs "Saint John"). A large number would indicate
+# a systematic issue with the EA codes.
+```
+
+```{r}
+# Assuming 'qc_check_df' is the data frame from the previous QC script
+
+# Filter for the rows where the 'name_mismatch' column is TRUE
+mismatched_rows <- qc_check_df %>%
+  filter(name_mismatch == TRUE)
+
+# Print the result to your console
+print("--- Details of Mismatched EA Names ---")
+print(mismatched_rows)
+```
+
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Final Integration of Environmental Covariates
+# =============================================================================
+
+# =============================================================================
+# STEP 1: Ensure Data Types of Joining Keys are Consistent
+# =============================================================================
+# This is the most common point of failure. Let's be 100% sure the keys match.
+
+print("--- Verifying and Standardizing Key Column Data Types ---")
+
+monthly_rainfall_panel = read_csv("./processed_data/monthly_rainfall_panel_2019_2024.csv")
+
+monthly_rainfall_panel <- monthly_rainfall_panel %>% 
+  mutate(EA_Code = as.character(EA_Code))
+  
+monthly_temperature_data = read_csv("./processed_data/monthly_temperature_data.csv")
+monthly_temperature_data <- monthly_temperature_data %>% 
+  mutate(EA_Code = as.character(EA_Code))
+
+# Ensure month_start is a Date object in all data frames
+analytical_grid_with_deaths <- analytical_grid_with_deaths %>% 
+  mutate(month_start = as.Date(month_start))
+  
+monthly_rainfall_panel <- monthly_rainfall_panel %>% 
+  mutate(month_start = as.Date(month_start))
+
+monthly_temperature_data <- monthly_temperature_data %>% 
+  mutate(month_start = as.Date(month_start))
+
+print("Data types standardized successfully.")
+
+
+# =============================================================================
+# STEP 2: Sequentially Join the Environmental Datasets
+# =============================================================================
+# We will use left_join, starting with our master grid, to ensure that all
+# 36,864 spatio-temporal units are preserved.
+
+print("Joining rainfall data...")
+final_analytical_dataset <- analytical_grid_with_deaths %>%
+  left_join(monthly_rainfall_panel, by = c("EA_Code", "month_start"))
+
+print("Joining temperature data...")
+final_analytical_dataset <- final_analytical_dataset %>%
+  left_join(monthly_temperature_data, by = c("EA_Code", "month_start"))
+
+# (Optional) Join any other datasets, like the distance to facility data
+# if you have it prepared.
+# final_analytical_dataset <- final_analytical_dataset %>%
+#   left_join(distance_to_facility_df, by = "EA_Code")
+
+# =============================================================================
+# STEP 3: Final Checks and Verification
+# =============================================================================
+
+print("--- Data Integration Complete ---")
+
+# Check the structure and dimensions of the final dataset
+print("Structure of the final analytical dataset:")
+str(final_analytical_dataset)
+
+print("Dimensions of the final dataset (Rows, Columns):")
+dim(final_analytical_dataset) # Should have 36,864 rows
+
+# Look at the first few rows to ensure all columns are present
+print("Preview of the final dataset:")
+head(final_analytical_dataset)
+
+# Check for any NAs that might have been introduced by the joins
+# This can happen if, for example, your rainfall data was missing a month.
+print("Summary of NA values in key columns of the final dataset:")
+sapply(
+  final_analytical_dataset %>% select(death_count, u5_pop, total_monthly_rainfall_mm, mean_monthly_temp_c), 
+  function(x) sum(is.na(x))
+)
+
+
+```
+
+
+#save final dataset
+
+```{r}
+# =============================================================================
+# STEP 4: Save the Final Master Dataset as a CSV File
+# =============================================================================
+
+# Define the folder path
+processed_data_folder <- "processed_data/"
+dir.create(processed_data_folder, showWarnings = FALSE) # Create folder if it doesn't exist
+
+# --- THIS IS THE CORRECTION ---
+# Define the file path with a .csv extension
+final_dataset_path_csv <- paste0(processed_data_folder, "final_analytical_dataset.csv")
+
+# Use the write_csv() function to save the data frame
+write_csv(final_analytical_dataset, file = final_dataset_path_csv)
+
+# Print a confirmation message
+print(paste("✅ Final analytical dataset saved successfully as a CSV file to:", final_dataset_path_csv))
+
+
+View(final_analytical_dataset)
+
+# --- For completeness, here is how you would save as RDS (as a comparison) ---
+# final_dataset_path_rds <- paste0(processed_data_folder, "final_analytical_dataset.rds")
+# saveRDS(final_analytical_dataset, file = final_dataset_path_rds)
+# print(paste("✅ Final analytical dataset saved successfully as an RDS file to:", final_dataset_path_rds))
+```
+
+
+
+
+
+```{r}
+# Define the folder path
+processed_data_folder <- "processed_data/"
+dir.create(processed_data_folder, showWarnings = FALSE) # Create folder if it doesn't exist
+
+# --- THIS IS THE CORRECTION ---
+# Define the file path with a .csv extension
+champs_with_ea_path_csv <- paste0(processed_data_folder, "champs_with_ea.csv")
+
+# Use the write_csv() function to save the data frame
+write_csv(champs_with_ea, file = champs_with_ea_path_csv)
+
+
+
+```
+
+
+
+
+
+
