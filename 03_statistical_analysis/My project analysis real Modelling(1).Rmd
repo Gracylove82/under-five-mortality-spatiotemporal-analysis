@@ -1,0 +1,3395 @@
+---
+title: "My project analysis real Modelling"
+author: "Grace"
+date: "2025-08-08"
+output: ''
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+```{r}
+library(readxl)
+library(ggplot2)
+library(MASS)     # For glm.nb()
+library(dplyr)
+library(tidyr) # For pivot_wider
+library(lubridate)
+library(scales)
+library(ggthemes)
+library(ggmap)
+library(finalfit)
+library(kableExtra)
+library(forcats)  # For factor manipulation
+library(stringr)
+library(tidyverse)
+library(gtsummary) # For the univariate regression table
+library(flextable)
+library(openxlsx)
+library(cardx)
+library(ggplot2)
+library(ggspatial)
+library(sf)
+library(patchwork) # For combining plots
+library(spdep)
+library(spatstat)    # The core package for point pattern analysis
+library(terra)       # For converting the result to a raster
+library(tidyterra)   # For the geom_spatraster() function
+# Make sure you have installed it: install.packages("tidyterra")
+library(INLA)
+library(leaflet)
+library(htmltools)
+# Load necessary libraries
+library(GGally) # For the correlation plot
+library(rosm) # For the basemap
+library(spatstat)
+library(purrr)
+library(ggrepel) # For better labels
+library(mice) # For data impuatation
+
+
+```
+
+
+
+
+
+
+
+
+
+
+
+# Joining my covariate
+#Step 2: Aggregate Categorical and Numeric Covariates
+#Now, we will perform the main aggregation. We will group by EA_Code and month_start and then create a summary statistic for each covariate.
+#Rationale: This is the core transformation. For categorical variables, calculating the proportion (using mean()) is the standard way to summarize the distribution. For numeric variables, calculating the mean is the standard way to get a central tendency. This process converts the individual-level detail into meaningful, continuous EA-month level predictors.
+
+
+```{r}
+#unique(champs_with_ea$EA_Code)
+
+#there are only 427 eas
+```
+
+
+
+```{r}
+unique(champs_with_ea$wealth_index)
+```
+
+
+
+```{r}
+unique(champs_with_ea$underlying_cod_category)
+
+#unique(champs_data_for_aggregation$mother_age_group)
+```
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create Final EA-Level Proportional Covariates (with Cause of Death)
+# =============================================================================
+
+
+# read in already cleaned spatial object
+champs_data_for_aggregation <- read.csv("./champs_data_complete.csv")
+
+# =============================================================================
+# PART I: AGGREGATE DEMOGRAPHIC AND SOCIO-ECONOMIC COVARIATES (as before)
+# =============================================================================
+# --- Create the summary of proportions ---
+# This will result in 427 rows, which is correct for this step.
+
+ea_level_covariates_recorded_death <- champs_data_for_aggregation %>%
+  group_by(EA_Code) %>%
+  summarise(
+    # --- ADD THE NEW DISTANCE METRIC ---
+    # Calculate the mean travel distance for deaths in this EA
+    mean_dist_to_facility_km = mean(dist_to_facility_km, na.rm = TRUE),
+    
+    # --- Demographics of the Deceased ---
+    prop_female = mean(Sex == "Female", na.rm = TRUE),
+    prop_male = mean(Sex == "Male", na.rm = TRUE),
+    
+    # --- Age Group Proportions ---
+    prop_age_stillbirth = mean(age_category == "Stillbirth", na.rm = TRUE),
+    prop_age_neonatal = mean(age_category == "Neonatal (0-27 days)", na.rm = TRUE),
+    prop_age_postneonatal = mean(age_category == "Post-neonatal Infant (28d - <1y)", na.rm = TRUE),
+    prop_age_child = mean(age_category == "Child (1-<5 years)", na.rm = TRUE),
+
+    # --- Surveillance Characteristics ---
+    prop_mits_performed = mean(MITS_Status == "Yes", na.rm = TRUE),
+    prop_mits_not_performed = mean(MITS_Status == "No", na.rm = TRUE),
+
+    # --- Maternal Age Group ---
+    prop_mage_lt18 = mean(mother_age_group == "< 18 Years", na.rm = TRUE),
+    prop_mage_19_24 = mean(mother_age_group == "19 - 24 Years", na.rm = TRUE),
+    prop_mage_25_30 = mean(mother_age_group == "25 - 30 Years", na.rm = TRUE),
+    prop_mage_31_36 = mean(mother_age_group == "31 - 36 Years", na.rm = TRUE),
+    prop_mage_gt37 = mean(mother_age_group == "> 37 Years", na.rm = TRUE),
+    prop_mage_unknown = mean(mother_age_group == "Unknown", na.rm = TRUE),
+
+    # --- Marital Status ---
+    prop_marital_married = mean(marital_status == "Married", na.rm = TRUE),
+    prop_marital_single = mean(marital_status == "Single", na.rm = TRUE),
+    prop_marital_unknown = mean(marital_status == "Unknown", na.rm = TRUE),
+    
+    # --- Residence ---
+    prop_residence_rural = mean(residence == "Rural", na.rm = TRUE),
+    prop_residence_urban = mean(residence == "Urban", na.rm = TRUE),
+    prop_residence_unknown = mean(residence == "Unknown", na.rm = TRUE),
+    
+    # --- Maternal Education ---
+    prop_edu_none = mean(education_level == "No Education", na.rm = TRUE),
+    prop_edu_primary = mean(education_level == "Primary", na.rm = TRUE),
+    prop_edu_secondary = mean(education_level == "Secondary", na.rm = TRUE),
+    prop_edu_tertiary = mean(education_level == "Tertiary", na.rm = TRUE),
+    prop_edu_unknown = mean(education_level == "Unknown", na.rm = TRUE),
+    
+    # --- Occupation ---
+    prop_occup_formally_employed = mean(Occupation == "Formal Employment", na.rm = TRUE),
+    prop_occup_self_employed = mean(Occupation == "Self Employment", na.rm = TRUE),
+    prop_occup_unemployed = mean(Occupation == "Unemployed", na.rm = TRUE),
+    prop_occup_unknown = mean(Occupation == "Unknown", na.rm = TRUE),
+    
+    # --- Religion ---
+    prop_religion_christian = mean(Religion == "Christian", na.rm = TRUE),
+    prop_religion_muslim = mean(Religion == "Muslim", na.rm = TRUE),
+    prop_religion_other = mean(Religion == "Other", na.rm = TRUE),
+    
+    
+  
+ # --- Wealth Index ---
+    prop_wealth_poorest = mean(wealth_index == "Poorest", na.rm = TRUE),
+    prop_wealth_poorer = mean(wealth_index == "Poorer", na.rm = TRUE),
+    prop_wealth_middle = mean(wealth_index == "Middle", na.rm = TRUE),
+    prop_wealth_richer = mean(wealth_index == "Richer", na.rm = TRUE),
+    prop_wealth_richest = mean(wealth_index == "Richest", na.rm = TRUE),
+    prop_wealth_missing = mean(is.na(wealth_index)), # Explicitly handle the 'NA' level
+
+    # --- Location of Death ---
+    prop_death_facility = mean(location == "facility", na.rm = TRUE),
+    prop_death_community = mean(location == "community", na.rm = TRUE),
+  
+    .groups = 'drop' # Ungroup after summarising
+  )
+
+
+
+# =============================================================================
+# PART III: COMBINE ALL COVARIATES AND JOIN TO MASTER EA LIST
+# =============================================================================
+
+# --- 3. Create the complete list of all 509 EAs ---
+all_eas_df <- data.frame(EA_Code = ea_boundaries_sf$EA_Code) %>%
+  mutate(EA_Code = as.character(EA_Code))
+
+ea_level_covariates <- ea_level_covariates_recorded_death %>%
+  mutate(EA_Code = as.character(EA_Code))
+
+# --- 4. Join the partial summary onto the complete list ---
+# This correctly creates the 509-row table with NAs for EAs with no deaths
+ea_level_covariates_final <- all_eas_df %>%
+  left_join(ea_level_covariates, by = "EA_Code")
+
+
+# --- VERIFICATION ---
+print(paste("Total number of EAs in the final covariate table:", nrow(ea_level_covariates_final))) # Should be 509
+View(ea_level_covariates_final) 
+```
+
+
+
+
+
+
+#Final Join
+
+```{r}
+# =============================================================================
+# STEP 1: Join the EA-Level Covariates to the Main Analytical Grid
+# =============================================================================
+
+# --- Ensure the joining key 'EA_Code' is the same data type in both data frames ---
+# Let's make sure both are characters for a robust join.
+final_analytical_dataset <- final_analytical_dataset %>%
+  mutate(EA_Code = as.character(EA_Code))
+
+ea_level_covariates_final <- ea_level_covariates_final %>%
+  mutate(EA_Code = as.character(EA_Code))
+
+# --- Perform the left join ---
+# This will add the new 'prop_' columns to your main grid.
+# The values for a given EA will be repeated for all 72 of its monthly rows.
+print("Joining aggregated EA-level covariates to the main spatio-temporal grid...")
+final_dataset_with_covariates <- final_analytical_dataset %>%
+  left_join(ea_level_covariates_final, by = "EA_Code")
+
+# --- Verification ---
+print("Dimensions of the dataset after joining covariates:")
+dim(final_dataset_with_covariates) # Should still have ~36,648 rows, but more columns
+
+# Check the first few rows to see the new columns
+View(final_dataset_with_covariates)
+
+```
+
+
+
+
+
+```{r}
+
+processed_data_folder <- "processed_data/"
+dir.create(processed_data_folder, showWarnings = FALSE)
+
+output_csv_path <- paste0(processed_data_folder, "final_dataset_with_covariates.csv")
+
+print(paste("Saving final dataset (with NAs) to:", output_csv_path))
+write.csv(final_dataset_with_covariates, file = output_csv_path)
+
+```
+
+
+#check for missing
+
+```{r}
+# =============================================================================
+# STEP 2: Check for Missing Data Per Column
+# =============================================================================
+# This is a robust way to get a clean summary of missingness.
+
+print("--- Assessing Missing Data in the Final Dataset ---")
+
+missing_summary <- final_dataset_with_covariates %>%
+  # Select all columns
+   dplyr::select(everything()) %>%
+  # For each column, count the number of NAs
+  summarise(across(everything(), ~sum(is.na(.)))) %>%
+  # Pivot the data to a long format for easy viewing
+  tidyr::pivot_longer(
+    cols = everything(),
+    names_to = "column_name",
+    values_to = "missing_count"
+  ) %>%
+  # Keep only the columns that actually have missing values
+  filter(missing_count > 0) %>%
+  # Arrange from most missing to least
+  arrange(desc(missing_count)) %>%
+  # Add a column for the percentage of missing values
+  mutate(
+    total_rows = nrow(final_dataset_with_covariates),
+    missing_percent = (missing_count / total_rows) * 100
+  )
+
+# Print the summary table of missing data
+if (nrow(missing_summary) > 0) {
+  print("The following columns have missing values:")
+  print(as.data.frame(missing_summary)) # Print as data frame for nice formatting
+} else {
+  print("✅ No missing values found in the final dataset.")
+}
+```
+
+
+
+
+```{r}
+names(final_dataset_with_covariates)
+```
+
+
+
+#Mice and manual input
+
+```{r}
+
+# =============================================================================
+# =============================================================================
+# PART I: DATA PREPARATION & IMPUTATION (RUN THIS SECTION ONCE)
+# =============================================================================
+# =============================================================================
+
+
+# =============================================================================
+# PART I: DATA PREPARATION AND DIAGNOSTICS
+# =============================================================================
+
+# --- 2. Clean up column names and select variables for imputation ---
+
+if ("prop_female.x" %in% names(final_dataset_with_covariates) & "prop_female.y" %in% names(final_dataset_with_covariates)) {
+  
+  print("Duplicate 'prop_female' columns found. Cleaning up...")
+  
+  final_dataset_with_covariates <- final_dataset_with_covariates %>%
+    # Step 1: Drop the column from the original HDSS data (the .x column)
+    dplyr::select(-prop_female.x) %>%
+    
+    # Step 2: Rename the column from the CHAMPS aggregation (the .y column) to the clean name
+    rename(prop_female = prop_female.y)
+  
+  print("Cleaned up 'prop_female' columns successfully.")
+  
+}
+
+
+
+# =============================================================================
+# SCRIPT: Handle Missing Covariate Data using MICE
+# =============================================================================
+# --- Assume 'final_dataset_with_nas' is your fully joined dataset with NAs ---
+
+
+# --- 2. Prepare Data for Imputation ---
+print("--- Preparing data for imputation ---")
+data_for_imputation <- final_dataset_with_covariates %>%
+  dplyr::select(
+    starts_with("prop_") | starts_with("mean_"),
+    u5_pop, total_monthly_rainfall_mm, mean_monthly_temp_c,
+    village_classification, n_households, avg_household_size
+  )
+
+# --- 3. Run the FINAL Multiple Imputation ---
+print("--- Starting FINAL Multiple Imputation (m=20, maxit=10)... ---")
+set.seed(123) # for perfect reproducibility
+imputed_datasets <- mice(
+  data_for_imputation, 
+  m = 20,  
+  maxit = 10,  
+  method = 'pmm', 
+  printFlag = TRUE
+)
+
+# --- 4. Create a Single, FULLY Complete Dataset ---
+print("--- Creating and cleaning the final single dataset ---")
+complete_data_predictors <- complete(imputed_datasets, 1)
+
+# Re-combine with ID and Outcome columns, avoiding duplicate columns
+final_data_imputed_temp <- final_dataset_with_covariates %>%
+  dplyr::select(EA_Code, month_start, death_count) %>%
+  bind_cols(complete_data_predictors)
+
+# Manually calculate the redundant proportional columns to fill remaining NAs
+final_data_imputed_complete <- final_data_imputed_temp %>%
+  mutate(
+    prop_male = if("prop_female" %in% names(.)) 1 - prop_female else prop_male,
+    prop_mits_not_performed = if("prop_mits_performed" %in% names(.)) 1 - prop_mits_performed else prop_mits_not_performed,
+    prop_death_community = if("prop_death_facility" %in% names(.)) 1 - prop_death_facility else prop_death_community
+  )
+
+# --- 5. Final Verification ---
+if (sum(is.na(final_data_imputed_complete)) == 0) {
+  print("✅ Success! No missing values remain in the final dataset.")
+} else {
+  print("❌ WARNING: Missing values are still present. Please investigate.")
+}
+
+# --- 6. CRITICAL STEP: Save the Final Dataset to a File ---
+print("--- Saving the definitive, model-ready dataset ---")
+if (!dir.exists("processed_data")) {
+  dir.create("processed_data")
+}
+saveRDS(
+  final_data_imputed_complete, 
+  file = "processed_data/final_imputed_dataset_for_analysis_real.rds"
+)
+print("--- Data saved successfully. The analysis part of the script can now be run repeatedly. ---")
+
+
+```
+
+
+
+
+#save imputed data
+```{r}
+# =============================================================================
+# =============================================================================
+# PART II: ANALYSIS & VISUALIZATION (RUN THIS SECTION REPEATEDLY)
+# =============================================================================
+# =============================================================================
+
+# --- 7. CRITICAL STEP: Load the Definitive Dataset ---
+# From now on, every analysis starts by loading this exact same file.
+print("--- Loading the definitive, model-ready dataset ---")
+final_data_imputed_real <- readRDS("processed_data/final_imputed_dataset_for_analysis_real.rds")
+
+
+
+```
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Descriptive Summary of All Final Model Covariates (Corrected)
+# =============================================================================
+
+covariate_summary_data <- final_data_imputed_real %>%
+  dplyr::select(
+    u5_pop,
+    total_monthly_rainfall_mm,
+    mean_monthly_temp_c,
+    village_classification,   
+    n_households,              
+    avg_household_size,
+    mean_dist_to_facility_km,
+    prop_female, prop_male,
+    prop_age_stillbirth, prop_age_neonatal, prop_age_postneonatal, prop_age_child,          
+    prop_mits_performed,      
+    prop_mage_lt18, prop_mage_19_24, prop_mage_25_30, prop_mage_31_36, prop_mage_gt37, prop_mage_unknown,        
+    prop_marital_married, prop_marital_single, prop_marital_unknown,    
+    prop_residence_rural, prop_residence_urban, prop_residence_unknown,   
+    prop_edu_none, prop_edu_primary, prop_edu_secondary, prop_edu_tertiary, prop_edu_unknown,
+    prop_occup_formally_employed, prop_occup_self_employed, prop_occup_unemployed, prop_occup_unknown,
+    prop_religion_christian, prop_religion_muslim, prop_religion_other,
+    prop_wealth_poorest, prop_wealth_poorer, prop_wealth_middle, prop_wealth_richer, prop_wealth_richest, prop_wealth_missing,
+    prop_death_facility
+   
+  )
+
+# --- Step 2: Generate the Comprehensive Summary Table (Corrected) ---
+covariate_summary_table <- covariate_summary_data %>%
+  tbl_summary(
+    # --- THIS IS THE KEY FIX ---
+    # Explicitly define the variable types.
+    type = list(
+      # Tell gtsummary to treat all columns starting with "prop_" or "mean_" as continuous.
+      all_of(starts_with(c("prop_", "mean_"))) ~ "continuous",
+      # Also specify other numeric variables
+      c(u5_pop, total_monthly_rainfall_mm, mean_monthly_temp_c, mean_dist_to_facility_km, 
+        n_households, avg_household_size) ~ "continuous"
+    ),
+    
+    # Define which statistics to show for each variable type
+    statistic = list(
+      all_continuous() ~ "{mean} ({sd})",      # For numeric vars: Mean (SD)
+      all_categorical() ~ "{n} / {N} ({p}%)" # For factors: Count / Total (Percent)
+    ),
+    
+    # Specify number of digits
+    digits = all_continuous() ~ 2,
+    
+    # --- Provide clear, publication-quality labels ---
+    # Your list of labels was excellent. I'm keeping it.
+    label = list(
+      u5_pop ~ "Monthly U5 Population per EA",
+      total_monthly_rainfall_mm ~ "Total Monthly Rainfall (mm)",
+      mean_monthly_temp_c ~ "Mean Monthly Temperature (°C)",
+      village_classification ~ "EA Classification",
+      n_households ~ "Number of Households per EA",
+      avg_household_size ~ "Average Household Size per EA",
+      mean_dist_to_facility_km ~ "Mean Distance to the Nearest Facility",
+      prop_female ~ "Proportion Deaths: Female",
+      prop_male ~ "Proportion Deaths: Male",
+      prop_age_stillbirth ~ "Proportion Deaths: Stillbirth",
+      prop_age_neonatal ~ "Proportion Deaths: Neonatal",
+      prop_age_postneonatal ~ "Proportion Deaths: Post-neonatal",
+      prop_age_child ~ "Proportion Deaths: Child (1-<5y)",
+      prop_mits_performed ~ "Proportion Deaths: MITS Performed",
+      prop_mage_lt18 ~ "Proportion Deaths: Mother Age <18",
+      prop_mage_19_24 ~ "Proportion Deaths: Mother Age 19-24",
+      prop_mage_25_30 ~ "Proportion Deaths: Mother Age 25-30",
+      prop_mage_31_36 ~ "Proportion Deaths: Mother Age 31-36",
+      prop_mage_gt37 ~ "Proportion Deaths: Mother Age >37",
+      prop_mage_unknown ~ "Proportion Deaths: Mother Age Unknown",
+      prop_marital_married ~ "Proportion Deaths: Mother Married",
+      prop_marital_single ~ "Proportion Deaths: Mother Single",
+      prop_marital_unknown ~ "Proportion Deaths: Mother Marital Status Unknown",
+      prop_residence_rural ~ "Proportion Deaths: Rural Residence",
+      prop_residence_urban ~ "Proportion Deaths: Urban Residence",
+      prop_residence_unknown ~ "Proportion Deaths: Residence Unknown",
+      prop_edu_none ~ "Proportion Deaths: Mother No Education",
+      prop_edu_primary ~ "Proportion Deaths: Mother Primary Edu.",
+      prop_edu_secondary ~ "Proportion Deaths: Mother Secondary Edu.",
+      prop_edu_tertiary ~ "Proportion Deaths: Mother Tertiary Edu.",
+      prop_edu_unknown ~ "Proportion Deaths: Mother Edu. Unknown",
+      prop_occup_formally_employed ~ "Proportion Deaths: Mother Formal Employment",
+      prop_occup_self_employed ~ "Proportion Deaths: Mother Self-Employed",
+      prop_occup_unemployed ~ "Proportion Deaths: Mother Unemployed",
+      prop_occup_unknown ~ "Proportion Deaths: Mother Occup. Unknown",
+      prop_religion_christian ~ "Proportion Deaths: Christian",
+      prop_religion_muslim ~ "Proportion Deaths: Muslim",
+      prop_religion_other ~ "Proportion Deaths: Other Religion",
+      prop_wealth_poorest ~ "Proportion Deaths: Poorest Quintile",
+      prop_wealth_poorer ~ "Proportion Deaths: Poorer Quintile",
+      prop_wealth_middle ~ "Proportion Deaths: Middle Quintile",
+      prop_wealth_richer ~ "Proportion Deaths: Richer Quintile",
+      prop_wealth_richest ~ "Proportion Deaths: Richest Quintile",
+      prop_wealth_missing ~ "Proportion Deaths: Wealth Missing",
+      prop_death_facility ~ "Proportion Deaths: Occurred in Facility"
+    ),
+    
+    missing = "no" # Data should be complete after imputation
+  ) %>%
+  
+  # Add a main title and modify headers
+  modify_caption("**Appendix Table A.X: Descriptive Summary of Spatio-Temporal Variables**") %>%
+  modify_header(label ~ "**Variable**", stat_0 ~ "**Summary Statistic**") %>%
+  # Add a footnote to clarify the statistic shown
+  modify_footnote(stat_0 ~ "Summary statistics are Mean (SD) for continuous variables and n/N (%) for categorical variables.")
+
+# --- Step 3: Display the Table ---
+covariate_summary_table
+```
+
+
+
+
+
+
+```{r}
+# You can save this table just like the previous one, e.g., to a Word document
+covariate_summary_table %>%
+   as_flex_table() %>%
+   flextable::save_as_docx(path = "./tables/prop_covariate_summary_table.docx")
+
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#univariate analysis - To decide which covariates to include in the final model, we will run univariate significance tests for each covariate group. This will help us identify which covariates are significantly associated with the outcome variable (death_count) when considered individually. Likelihood test
+
+
+#APPENDIX TABLE FOR LIKELIHOOD RATIO TEST
+
+```{r}
+# =============================================================================
+# SCRIPT: Generate a Summary Table of Univariate Likelihood Ratio Tests (Corrected)
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(dplyr)
+library(lmtest)   # For the likelihood ratio test (lrtest)
+library(knitr)    # For kable()
+library(kableExtra) # For styling
+
+
+# --- Prerequisite: Your final, imputed dataset: 'final_data_imputed' ---
+
+# =============================================================================
+# PART I: RUN ALL THE TESTS AND EXTRACT RESULTS
+# =============================================================================
+
+print("--- Running Univariate Likelihood Ratio Tests (Poisson Model) ---")
+
+# --- 1. Define a helper function (this is still useful) ---
+run_and_extract_lrtest_poisson <- function(full_model, null_model, variable_name) {
+  lr_test_result <- lrtest(null_model, full_model)
+  p_value <- lr_test_result$`Pr(>Chisq)`[2]
+  chisq_stat <- lr_test_result$Chisq[2]
+  df <- lr_test_result$Df[2]
+  
+  tibble(
+    `Covariate Group` = variable_name,
+    `Likelihood Ratio Chi-Squared (χ²)` = round(chisq_stat, 2),
+    `Degrees of Freedom (df)` = df,
+    `P-value` = format.pval(p_value, digits = 3, eps = 0.001)
+  )
+}
+
+# --- 2. Define the Null Model (using Poisson) ---
+# THIS IS THE KEY CHANGE
+null_model_poisson <- glm(death_count ~ 1 + offset(log(u5_pop)), 
+                          family = poisson,
+                          data = final_data_imputed_real)
+
+# --- 3. Create a list to store the results from each test ---
+list_of_lr_results <- list()
+
+
+#Wealth Index
+full_model_wealth <- glm(death_count ~ 
+                           prop_wealth_poorer + prop_wealth_middle + prop_wealth_richer + 
+                           prop_wealth_richest + prop_wealth_missing + 
+                           offset(log(u5_pop)),
+                         family = poisson,
+                         data = final_data_imputed_real)
+list_of_lr_results[["Wealth Index"]] <- run_and_extract_lrtest_poisson(full_model_wealth, null_model_poisson, "Wealth Index")
+
+# Maternal Education
+full_model_education <- glm(death_count ~
+                              prop_edu_primary + prop_edu_secondary +
+                              prop_edu_tertiary + prop_edu_unknown +
+                              offset(log(u5_pop)),
+                            family = poisson,
+                            data = final_data_imputed_real)
+list_of_lr_results[["Maternal Education"]] <- run_and_extract_lrtest_poisson(full_model_education, null_model_poisson, "Maternal Education")
+
+
+# MATERNAL AGE GROUP 
+# Reference category: prop_mage_19_24 (a common, stable group to use as reference)
+full_model_mage <- glm(death_count ~
+                            prop_mage_lt18 + prop_mage_25_30 + prop_mage_31_36 + 
+                            prop_mage_gt37 + prop_mage_unknown +
+                            offset(log(u5_pop)), 
+                       family = poisson,
+                       data = final_data_imputed_real)
+list_of_lr_results[["Maternal Age Group"]] <- run_and_extract_lrtest_poisson(full_model_mage, null_model_poisson, "Maternal Age Group")
+
+# Average household size
+full_model_avghousesize <- glm(death_count ~ avg_household_size +
+                            offset(log(u5_pop)),
+                          family = poisson,
+                          data = final_data_imputed_real)
+list_of_lr_results[["Average Household Size"]] <- run_and_extract_lrtest_poisson(full_model_avghousesize, null_model_poisson, "Average Household Size")
+
+#Child AGE GROUP 
+# Reference category: stillbirth (a common, stable group to use as reference)
+full_model_agegroup <- glm(death_count ~ prop_age_neonatal + prop_age_postneonatal + prop_age_child +
+                            offset(log(u5_pop)),
+                          family = poisson,
+                          data = final_data_imputed_real)
+list_of_lr_results[["Child Age Group"]] <- run_and_extract_lrtest_poisson(full_model_agegroup, null_model_poisson, "Child Age Group")
+
+
+# mother's Marital status
+# Reference category: married (a common, stable group to use as reference)
+full_model_motherms <- glm(death_count ~ prop_marital_single + prop_marital_unknown +
+                            offset(log(u5_pop)),
+                          family = poisson,
+                          data = final_data_imputed_real)
+list_of_lr_results[["Mother's Marital Status"]] <- run_and_extract_lrtest_poisson(full_model_motherms, null_model_poisson, "Mother's Marital Status")
+
+
+# mother's Occupation
+# Reference category: prop_occup_unemployed ( reference)
+full_model_occupation <- glm(death_count ~ 
+                                  prop_occup_formally_employed + prop_occup_self_employed +  prop_occup_unknown +
+                                  offset(log(u5_pop)),
+                                family = poisson,
+                                data = final_data_imputed_real)
+list_of_lr_results[["Mother's Occupation"]] <- run_and_extract_lrtest_poisson(full_model_occupation, null_model_poisson, "Mother's Occupation")
+
+# mother's Religion
+# Reference category: prop_religion_muslim (a common, stable group to use as reference)
+full_model_religion <- glm(death_count ~ 
+                                prop_religion_christian + prop_religion_other +
+                                offset(log(u5_pop)),
+                              family = poisson,
+                              data = final_data_imputed_real)
+list_of_lr_results[["Mother's Religion"]] <- run_and_extract_lrtest_poisson(full_model_religion, null_model_poisson, "Mother's Religion")
+
+
+# mother's Residence
+# Reference category:  prop_residence_rural (reference)
+full_model_residence <- glm(death_count ~ prop_residence_urban  + prop_residence_unknown +
+                                 offset(log(u5_pop)),
+                               family = poisson,
+                               data = final_data_imputed_real)
+list_of_lr_results[["Mother's Residence"]] <- run_and_extract_lrtest_poisson(full_model_residence, null_model_poisson, "Mother's Residence")
+
+
+# location of death
+# Reference category: prop_death_facility (a common, stable group to use as reference)
+full_model_location <- glm(death_count ~ 
+                                prop_death_community +
+                                offset(log(u5_pop)),
+                              family = poisson,
+                              data = final_data_imputed_real)
+list_of_lr_results[["Location of Death"]] <- run_and_extract_lrtest_poisson(full_model_location, null_model_poisson, "Location of Death")
+
+
+# Temperature
+# This is a continuous variable, so we can just include it directly.
+full_model_temp <- glm(death_count ~ mean_monthly_temp_c + 
+                            offset(log(u5_pop)),
+                          family = poisson,
+                          data = final_data_imputed_real)
+list_of_lr_results[["Mean Monthly Temperature"]] <- run_and_extract_lrtest_poisson(full_model_temp, null_model_poisson, "Mean Monthly Temperature")
+
+
+
+#Rainfall
+# This is a continuous variable, so we can just include it directly.
+full_model_rainfall <- glm(death_count ~ total_monthly_rainfall_mm + 
+                                offset(log(u5_pop)),
+                          family = poisson,
+                              data = final_data_imputed_real)
+list_of_lr_results[["Total Monthly Rainfall"]] <- run_and_extract_lrtest_poisson(full_model_rainfall, null_model_poisson, "Total Monthly Rainfall")
+
+
+# distance to facility
+# This is a continuous variable, so we can just include it directly.
+full_model_distance_facility <- glm(death_count ~ mean_dist_to_facility_km + 
+                                offset(log(u5_pop)),
+                              family = poisson,
+                              data = final_data_imputed_real)
+
+list_of_lr_results[["Mean Distance to Facility"]] <- run_and_extract_lrtest_poisson(full_model_distance_facility, null_model_poisson, "Mean Distance to Facility")
+
+
+#Child Sex
+
+full_model_sex <- glm(death_count ~ prop_female + 
+                                offset(log(u5_pop)),
+                          family = poisson,
+                              data = final_data_imputed_real)
+list_of_lr_results[["Child Sex"]] <- run_and_extract_lrtest_poisson(full_model_sex, null_model_poisson, "Child Sex")
+
+#--- 4. Combine all results into a single data frame ---
+
+lr_test_summary_table <- bind_rows(list_of_lr_results)
+
+# =============================================================================
+# PART II: DISPLAY AND SAVE THE APPENDIX TABLE
+# =============================================================================
+
+# --- Create the final, publication-quality table using kableExtra ---
+appendix_table_lrtest_real2 <- kable(
+  lr_test_summary_table,
+  caption = "Results of Univariate Likelihood Ratio Tests for Covariate Significance",
+  label = "tab:appendix_lrtest",
+  booktabs = TRUE,
+  align = "lccc"
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE,
+    position = "center"
+  )
+
+# --- Display the final table ---
+print(appendix_table_lrtest_real2)
+
+```
+
+
+
+
+
+
+
+
+#Save likelihood ratio table
+
+```{r}
+# --- 3. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE)
+
+likelihood_table <- paste0(output_folder_tables, "covariate_likelihood_appendix_real.pdf")
+
+# --- 4. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot.
+save_kable(
+  x = appendix_table_lrtest_real,
+  file = likelihood_table,
+  zoom = 2, # Increase zoom for a higher-resolution final image
+  # (Optional) Add a border around the table image
+  # container.padding = "20px", container.border.width = "2px", container.border.color = "black"
+)
+
+```
+
+
+
+
+#Comparing categories - wald Chi square 
+
+```{r}
+# =============================================================================
+# SCRIPT: Create a Final, Detailed, Categorized Univariate Regression Table
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(gtsummary)
+library(dplyr)
+library(MASS)
+library(forcats)
+
+# =============================================================================
+# PART I: CREATE THE CATEGORICAL "DOMINANT" VARIABLES FOR THE TABLE (CORRECTED)
+# =============================================================================
+
+table_data <- final_data_imputed_real %>%
+  mutate(
+    # --- THIS IS THE KEY FIX ---
+    # We use select() with starts_with() to grab the correct proportional columns
+    # for the max.col() function.
+    
+    dominant_wealth_index = factor(
+      colnames(select(., starts_with("prop_wealth_")))[max.col(select(., starts_with("prop_wealth_")), ties.method = "first")]
+    ),
+    dominant_education_level = factor(
+      colnames(select(., starts_with("prop_edu_")))[max.col(select(., starts_with("prop_edu_")), ties.method = "first")]
+    ),
+    dominant_mother_age_group = factor(
+      colnames(select(., starts_with("prop_mage_")))[max.col(select(., starts_with("prop_mage_")), ties.method = "first")]
+    ),
+    dominant_marital_status = factor(
+      colnames(select(., starts_with("prop_marital_")))[max.col(select(., starts_with("prop_marital_")), ties.method = "first")]
+    ),
+    dominant_occupation = factor(
+      colnames(select(., starts_with("prop_occup_")))[max.col(select(., starts_with("prop_occup_")), ties.method = "first")]
+    ),
+    dominant_religion = factor(
+      colnames(select(., starts_with("prop_religion_")))[max.col(select(., starts_with("prop_religion_")), ties.method = "first")]
+    ),
+    dominant_residence = factor(
+      colnames(select(., starts_with("prop_residence_")))[max.col(select(., starts_with("prop_residence_")), ties.method = "first")]
+    ),
+    dominant_location = factor(
+      colnames(select(., starts_with("prop_death_")))[max.col(select(., starts_with("prop_death_")), ties.method = "first")]
+    ),
+    dominant_Sex = factor(
+      colnames(select(., c("prop_female", "prop_male")))[max.col(select(., c("prop_female", "prop_male")), ties.method = "first")]
+    ),
+    dominant_age_category = factor(
+      colnames(select(., starts_with("prop_age_")))[max.col(select(., starts_with("prop_age_")), ties.method = "first")]
+    )
+  ) %>%
+  
+  # --- Now, clean up the factor levels and create final, clean column names ---
+  # This part of the code was mostly correct, I'll just adjust the new names.
+  mutate(
+    Wealth_Index = fct_recode(dominant_wealth_index, "Poorest"="prop_wealth_poorest", "Poorer"="prop_wealth_poorer", "Middle"="prop_wealth_middle", "Richer"="prop_wealth_richer", "Richest"="prop_wealth_richest", "Missing"="prop_wealth_missing") %>% fct_relevel("Poorest"),
+    Education_Level = fct_recode(dominant_education_level, "No Education"="prop_edu_none", "Primary"="prop_edu_primary", "Secondary"="prop_edu_secondary", "Tertiary"="prop_edu_tertiary", "Unknown"="prop_edu_unknown") %>% fct_relevel("No Education"),
+    Mother_Age_Group = fct_recode(dominant_mother_age_group, "<18 Years"="prop_mage_lt18", "19-24 Years"="prop_mage_19_24", "25-30 Years"="prop_mage_25_30", "31-36 Years"="prop_mage_31_36", ">37 Years"="prop_mage_gt37", "Unknown"="prop_mage_unknown") %>% fct_relevel("19-24 Years"),
+    Marital_Status = fct_recode(dominant_marital_status, "Married"="prop_marital_married", "Single"="prop_marital_single", "Unknown"="prop_marital_unknown") %>% fct_relevel("Married"),
+    Occupation = fct_recode(dominant_occupation, "Formal Employment"="prop_occup_formally_employed", "Self Employment"="prop_occup_self_employed", "Unemployed"="prop_occup_unemployed", "Unknown"="prop_occup_unknown") %>% fct_relevel("Unemployed"),
+    Religion = fct_recode(dominant_religion, "Christian"="prop_religion_christian", "Muslim"="prop_religion_muslim", "Other"="prop_religion_other") %>% fct_relevel("Muslim"), 
+    Residence = fct_recode(dominant_residence, "Rural"="prop_residence_rural", "Urban"="prop_residence_urban", "Unknown"="prop_residence_unknown") %>% fct_relevel("Rural"),
+    Location_of_Death = fct_recode(dominant_location, "Community"="prop_death_community", "Facility"="prop_death_facility") %>% fct_relevel("Facility"),
+    Sex = fct_recode(dominant_Sex, "Female"="prop_female", "Male"="prop_male") %>% fct_relevel("Male"),
+    Age_Category = fct_recode(dominant_age_category, "Stillbirth"="prop_age_stillbirth", "Neonatal"="prop_age_neonatal", "Post-neonatal"="prop_age_postneonatal", "Child"="prop_age_child") %>% fct_relevel( "Stillbirth")
+  )
+  
+
+# =============================================================================
+# PART II: CREATE A SEPARATE TABLE FOR EACH CATEGORY (USING POISSON)
+# =============================================================================
+
+# --- Group 1: Environmental Variables ---
+table_env <- table_data %>%
+ select(death_count, u5_pop, total_monthly_rainfall_mm, mean_monthly_temp_c) %>%
+  tbl_uvregression(
+    method = glm, # <-- CHANGE HERE
+    y = death_count, 
+    method.args = list(family = poisson), # <-- ADD THIS
+    formula = "{y} ~ {x} + offset(log(u5_pop))",
+    exponentiate = TRUE
+  ) %>%
+  add_global_p()
+
+
+# --- Group 2: Demographic Characteristics ---
+table_demo <- table_data %>%
+  select(death_count, u5_pop, Sex, Age_Category, Residence, avg_household_size) %>%
+  tbl_uvregression(
+    method = glm, # <-- CHANGE HERE
+    y = death_count,
+    method.args = list(family = poisson), # <-- ADD THIS
+    formula = "{y} ~ {x} + offset(log(u5_pop))",
+    exponentiate = TRUE
+  ) %>%
+  add_global_p()
+
+
+# --- Group 3: Maternal Characteristics ---
+table_maternal <- table_data %>%
+ select(death_count, u5_pop, Mother_Age_Group, Marital_Status, Education_Level, Occupation, Religion) %>%
+  tbl_uvregression(
+    method = glm, # <-- CHANGE HERE
+    y = death_count,
+    method.args = list(family = poisson), # <-- ADD THIS
+    formula = "{y} ~ {x} + offset(log(u5_pop))",
+    exponentiate = TRUE
+  ) %>%
+  add_global_p()
+
+# --- Group 4: Socio-economic & Surveillance and Healthcare ---
+table_ses_health <- table_data %>%
+  select(death_count, u5_pop, Wealth_Index, Location_of_Death, mean_dist_to_facility_km) %>%
+  tbl_uvregression(
+    method = glm, # <-- CHANGE HERE
+    y = death_count,
+    method.args = list(family = poisson), # <-- ADD THIS
+    formula = "{y} ~ {x} + offset(log(u5_pop))",
+    exponentiate = TRUE
+  ) %>%
+  add_global_p()
+
+
+
+
+# =============================================================================
+# PART III: STACK THE TABLES AND ADD FINAL FORMATTING
+# =============================================================================
+
+# --- Stack the individual tables together ---
+# The tables now have the global p-value column before they are stacked.
+final_univariate_table <- tbl_stack(
+  tbls = list(table_env, table_demo, table_maternal, table_ses_health),
+  group_header = c("Environmental", "Demographic Characteristics", "Maternal Characteristics", "Socio-economic & Healthcare Access")
+) %>%
+  # --- Final Formatting ---
+  # 'p.value' is the default name for the global p-value column
+  modify_header(
+    label ~ "**Factor**", 
+    estimate ~ "**IRR**", 
+    p.value ~ "**Overall p-value**"
+  ) %>%
+  modify_caption(paste0("**Table 4.X: Univariate Risk Factor Analysis (N = ", nrow(table_data), " )**")) %>%
+  bold_labels()
+
+# --- Display the final, beautiful table ---
+final_univariate_table
+```
+
+
+
+
+#A clean table for univariate analysis
+
+```{r}
+
+# =============================================================================
+# PART II: CREATE A SEPARATE TABLE FOR EACH CATEGORY (WITH CLEAN LABELS)
+# ============================================================================
+
+# --- Group 1: Environmental Variables ---
+table_env <- table_data %>%
+ select(death_count, u5_pop, total_monthly_rainfall_mm, mean_monthly_temp_c) %>%
+  tbl_uvregression(
+    method = glm, # <-- CHANGE HERE
+    y = death_count, 
+    method.args = list(family = poisson), # <-- ADD THIS
+    formula = "{y} ~ {x} + offset(log(u5_pop))",
+    exponentiate = TRUE,
+    # --- THIS IS THE KEY: Provide clean labels ---
+    label = list(
+      total_monthly_rainfall_mm ~ "Rainfall (Total Monthly, mm)",
+      mean_monthly_temp_c ~ "Temperature (Mean Monthly, °C)"
+    )
+  ) %>%
+  add_global_p()
+
+# --- Group 2: Demographic Characteristics ---
+table_demo <- table_data %>%
+  select(death_count, u5_pop, Sex, Age_Category, Residence, avg_household_size) %>%
+  tbl_uvregression(
+    method = glm, # <-- CHANGE HERE
+    y = death_count,
+    method.args = list(family = poisson), # <-- ADD THIS
+    formula = "{y} ~ {x} + offset(log(u5_pop))",
+    exponentiate = TRUE,
+    label = list(
+      Sex ~ "Child's Sex",
+      Age_Category ~ "Child's Age Category",
+      Residence ~ "Maternal's Residence",
+      avg_household_size ~ "Average Household Size"
+    )
+  ) %>%
+  add_global_p()
+
+# --- Group 3: Maternal Characteristics ---
+table_maternal <- table_data %>%
+ select(death_count, u5_pop, Mother_Age_Group, Marital_Status, Education_Level, Occupation, Religion) %>%
+  tbl_uvregression(
+    method = glm, # <-- CHANGE HERE
+    y = death_count,
+    method.args = list(family = poisson), # <-- ADD THIS
+    formula = "{y} ~ {x} + offset(log(u5_pop))",
+    exponentiate = TRUE,
+    label = list(
+      Mother_Age_Group ~ "Maternal's Age Group",
+      Marital_Status ~ "Maternal's Marital Status",
+       Education_Level ~ "Maternal's Education",
+      Occupation ~ "Maternal's Occupation",
+      Religion ~ "Maternal's Religion"
+    )
+  ) %>%
+  add_global_p() 
+
+# --- Group 4: Socio-economic, Surveillance & Healthcare ---
+table_ses_health <- table_data %>%
+  select(death_count, u5_pop, Wealth_Index, Location_of_Death, mean_dist_to_facility_km) %>%
+  tbl_uvregression(
+    method = glm, # <-- CHANGE HERE
+    y = death_count,
+    method.args = list(family = poisson), # <-- ADD THIS
+    formula = "{y} ~ {x} + offset(log(u5_pop))",
+    exponentiate = TRUE,
+    label = list(
+      Wealth_Index ~ "Household Wealth Index",
+      Location_of_Death ~ "Location of Death",
+      mean_dist_to_facility_km ~ "Distance to Nearest Facility (km)"
+    )
+  ) %>%
+  add_global_p()
+
+# =============================================================================
+# PART III: STACK THE TABLES AND ADD FINAL FORMATTING (This part is correct)
+# =============================================================================
+
+final_univariate_table_cleaned <- tbl_stack(
+  tbls = list(table_env, table_demo, table_maternal, table_ses_health),
+  group_header = c("Environmental Factors", "Demographic Characteristics", "Maternal Characteristics", "Socio-economic & Healthcare")
+) %>%
+  # --- Final Formatting ---
+  modify_header(
+    label ~ "**Factor**", 
+    estimate ~ "**IRR**",
+    p.value ~ "**Overall p-value**"
+  ) %>%
+  modify_caption(paste0("**Table 4.X: Univariate Risk Factor Analysis (N = ", nrow(table_data), " )**")) %>%
+  bold_labels()
+
+# Display the final, beautiful table
+final_univariate_table_cleaned
+```
+
+
+
+#Save wald chi square table
+
+
+```{r}
+library(gtsummary)
+library(gt)
+
+final_univariate_table_cleaned %>%
+  as_gt() %>%
+  gtsave("./tables/final_univariate_table_clean.png")  # or .html / .png
+
+
+```
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Save the Final Univariate Regression Table
+# =============================================================================
+
+# --- Load necessary libraries ---
+# install.packages("flextable")
+# install.packages("officer") # Required by flextable for .docx output
+library(gtsummary)
+library(flextable)
+
+# --- Prerequisite: Assume 'final_univariate_table' object has been created ---
+# This is the final, stacked table from the previous script.
+
+# =============================================================================
+# PART I: SAVE THE TABLE AS A WORD (.docx) FILE
+# =============================================================================
+# This is the most recommended method for easy integration into your thesis.
+
+# --- 1. Define the output folder and filename ---
+# It's good practice to keep your tables in a dedicated folder.
+output_folder <- "tables/"
+dir.create(output_folder, showWarnings = FALSE) # Create folder if it doesn't exist
+
+output_path_word <- paste0(output_folder, "univariate_analysis_table.docx")
+
+# --- 2. Convert the gtsummary object to a flextable and save ---
+print(paste("Saving univariate table to:", output_path_word))
+
+final_univariate_table_cleaned %>%
+  as_flex_table() %>%
+  # The save_as_docx() function from flextable writes the file
+  save_as_docx(path = output_path_word)
+
+print("✅ Table saved successfully as a Word document.")
+
+
+
+```
+
+
+
+#All variable for BIvariate Analysis
+
+
+```{r}
+# --- Define the final list of predictors for the model ---
+# We are excluding 'religion' and 'child age_group' variables based on the fact that they are significant in the likelihood ratio test.
+# This is the final list of predictors we will use in our bivariate analysis and subsequent models.
+final_predictors <- c(
+  # Environmental
+  "total_monthly_rainfall_mm",
+  "mean_monthly_temp_c",
+
+  # Demographics / Surveillance and Healthcare
+  "prop_female",
+  "prop_death_community",
+  "mean_dist_to_facility_km",
+  
+  # Maternal Age (minus reference)
+  "prop_mage_lt18", "prop_mage_25_30", "prop_mage_31_36", "prop_mage_gt37", "prop_mage_unknown",
+  
+  #Maternal Residence(minus reference)
+"prop_residence_urban", "prop_residence_unknown",
+
+  # Mother's Marital Status (minus reference)
+  "prop_marital_single", "prop_marital_unknown",
+  
+  
+  # Maternal Education (minus reference)
+  "prop_edu_primary", "prop_edu_secondary", "prop_edu_tertiary", "prop_edu_unknown",
+  
+  # Wealth Index (minus reference)
+  "prop_wealth_poorer", "prop_wealth_middle", "prop_wealth_richer", "prop_wealth_richest", "prop_wealth_missing",
+  
+  # Mother's Occupation (minus reference)
+  "prop_occup_formally_employed", "prop_occup_self_employed", "prop_occup_unknown",
+  
+  # Mother's Religion (minus reference)
+  #"prop_religion_christian", "prop_religion_other",
+  
+   # Other HDSS variables
+  "avg_household_size"
+)
+
+```
+
+
+
+#Step 2: Bivariate Association (Correlation Matrix)
+## Scientific Rationale: The purpose of this step is to visually inspect for strong correlations between your chosen predictor variables. A high correlation (e.g., > 0.7 or < -0.7) between two predictors suggests they might be measuring the same underlying concept, which could lead to multicollinearity.
+
+
+```{r}
+# Load libraries
+library(dplyr)
+library(corrplot)
+
+# =============================================================================
+# PART I: PREPARE THE DATA AND CALCULATE THE CORRELATION MATRIX
+# =============================================================================
+
+# --- 1. Select the final predictor variables for the matrix ---
+correlation_data <- final_data_imputed_real %>%
+  dplyr::select(all_of(final_predictors))
+
+# --- 2. Calculate the correlation matrix ---
+# This part is correct.
+cor_matrix <- cor(correlation_data, method = "spearman", use = "pairwise.complete.obs")
+
+
+# =============================================================================
+# PART II: CREATE CLEAN LABELS AND GENERATE THE PLOT
+# =============================================================================
+
+# --- 3. THIS IS THE KEY FIX: Create a dictionary for renaming ---
+# We will create a named vector to map the R variable names to clean,
+# presentable labels.
+label_dictionary <- c(
+  "total_monthly_rainfall_mm" = "Rainfall (mm)",
+  "mean_monthly_temp_c" = "Temperature (°C)",
+  "prop_female" = "Prop. Female Deaths",
+  "prop_death_community" = "Prop. Community Deaths",
+  "mean_dist_to_facility_km" = "Distance to Nearest Facility",
+  "prop_mage_lt18" = "Prop. Mother Age <18",
+  "prop_mage_25_30" = "Prop. Mother Age 25-30",
+  "prop_mage_31_36" = "Prop. Mother Age 31-36",
+  "prop_mage_gt37" = "Prop. Mother Age >37",
+  "prop_mage_unknown" = "Prop. Mother Age Unknown",
+  "prop_marital_single" = "Prop. Marital Status Single",
+  "prop_marital_unknown" = "Prop. Marital Status Unknown",
+  "prop_edu_primary" = "Prop. Mother Primary Edu.",
+  "prop_edu_secondary" = "Prop. Mother Secondary Edu.",
+  "prop_edu_tertiary" = "Prop. Mother Tertiary Edu.",
+  "prop_edu_unknown" = "Prop. Mother Edu. Unknown",
+  "prop_occup_formally_employed" = "Prop. Mother Formally Employed.",
+  "prop_occup_self_employed" = "Prop. Mother Self-Employed.",
+  "prop_occup_unknown" = "Prop. Mother Occupation Unknown",
+  "prop_residence_unknown" = "Prop. Residence Unknown",
+  "prop_residence_urban" = "Prop. Urban Residence",
+  "prop_wealth_poorer" = "Prop. Wealth Poorer",
+  "prop_wealth_middle" = "Prop. Wealth Middle",
+  "prop_wealth_richer" = "Prop. Wealth Richer",
+  "prop_wealth_richest" = "Prop. Wealth Richest",
+  "prop_wealth_missing" = "Prop. Wealth Missing",
+  "avg_household_size" = "Avg. Household Size"
+)
+
+
+# --- 4. Rename the rows and columns of the correlation matrix ---
+# We match the names in our matrix with the names in our dictionary.
+colnames(cor_matrix) <- label_dictionary[colnames(cor_matrix)]
+rownames(cor_matrix) <- label_dictionary[rownames(cor_matrix)]
+
+
+# --- 5. Create the final, presentable correlation plot ---
+png("figures/correlation_heatmap_final.png", width = 12, height = 12, units = "in", res = 300)
+
+corrplot(
+  cor_matrix,
+  method = "color",
+  type = "upper",
+  order = "hclust",
+  addCoef.col = "black",
+  tl.col = "black",
+  tl.srt = 45,
+  number.cex = 0.5, # Make numbers smaller to fit
+  tl.cex = 0.8,     # Make labels a readable size
+  diag = FALSE,
+  title = "\n\nSpearman Correlation Matrix of Predictor Variables",
+  mar = c(0,0,2,0)
+)
+
+dev.off() # This closes the PNG file device and saves the plot
+```
+
+
+#Step 3: Multicollinearity Diagnostics (VIF)
+#Scientific Rationale: This is the formal statistical test that follows the visual inspection. The VIF measures how much the variance of an estimated regression coefficient is increased because of collinearity. A VIF of 1 means no correlation. A VIF of 5 or 10 is often used as a threshold for concern.
+
+
+
+```{r}
+# Load necessary libraries
+library(car)   # For the vif() function
+library(dplyr)
+library(knitr)
+library(kableExtra)
+
+# --- Prerequisite: Your final_data_imputed data frame is ready ---
+# --- Prerequisite: Your final_predictors vector is ready ---
+
+# =============================================================================
+# SCRIPT: Calculate VIF using a Poisson GLM
+# =============================================================================
+
+# --- 1. Create the formula for the VIF test ---
+# This part of your code is correct.
+vif_formula_string <- paste("death_count ~", paste(final_predictors, collapse = " + "))
+vif_formula <- as.formula(vif_formula_string)
+
+# --- 2. Fit a standard (non-spatial) POISSON GLM ---
+# THIS IS THE KEY CHANGE. We use glm() with family = poisson.
+print("--- Fitting diagnostic POISSON model for VIF calculation ---")
+vif_model <- glm(
+  formula = vif_formula, 
+  family = "poisson", 
+  data = final_data_imputed
+)
+
+# --- 3. Calculate and display the VIF values ---
+print("--- Variance Inflation Factor (VIF) Results ---")
+# The vif() function works perfectly on a glm object.
+vif_results <- vif(vif_model)
+print(vif_results)
+
+# --- 4. Check for high VIF values (this part is correct) ---
+high_vif <- vif_results[vif_results > 5]
+if (length(high_vif) > 0) {
+  print("WARNING: High VIF values detected, indicating potential multicollinearity:")
+  print(high_vif)
+} else {
+  print("✅ SUCCESS: No significant multicollinearity detected (all VIFs < 5).")
+}
+```
+
+
+
+
+```{r}
+# =============================================================================
+# CREATE A PUBLICATION-QUALITY TABLE FOR THE VIF RESULTS
+# =============================================================================
+
+# --- Assume 'vif_results' object has been created from the code above ---
+
+# --- 1. Convert the VIF output to a clean data frame ---
+# The vif_results object is a named numeric vector.
+vif_table_df <- data.frame(
+  Predictor = names(vif_results),
+  VIF = as.numeric(vif_results)
+) %>%
+  # Sort from highest to lowest VIF for easy interpretation
+  arrange(desc(VIF))
+
+# --- 2. Create the kableExtra table ---
+vif_kable_table <- kable(
+  vif_table_df,
+  caption = "Variance Inflation Factor (VIF) for Final Model Covariates",
+  booktabs = TRUE,
+  digits = 2, # Round VIF values to 2 decimal places
+  align = "lc", # Left-align predictor, center-align VIF
+  col.names = c("Predictor Variable", "VIF")
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE,
+    position = "center"
+  ) %>%
+  # Add a color bar to easily see the magnitude of the VIFs
+  column_spec(
+    2, # The second column is VIF
+    background = spec_color(vif_table_df$VIF, end = 0.9, option = "D", scale_from = c(1, 5))
+  )
+
+# --- Display the table ---
+# This is the table you would place in your appendix.
+vif_kable_table
+```
+
+
+
+#Save VIF Table
+```{r}
+# Install webshot2 if not already
+# install.packages("webshot2")
+library(htmltools)
+library(webshot)
+
+# Save as HTML
+save_kable(vif_kable_table, file = "./tables/vif_table.png")
+
+webshot::webshot("./tables/vif_table.png", vwidth = 800, vheight = 600)
+
+```
+
+
+
+#Removed variables with high VIF
+
+```{r}
+# --- Define the final list of predictors for the model ---
+# We are excluding  prop_occup_unknown  variables based on your VIF.
+
+
+final_predictors_adjusted <- c(
+  # Environmental
+  "total_monthly_rainfall_mm",
+  "mean_monthly_temp_c",
+ 
+  
+  # Demographics / Surveillance
+  "prop_female",
+  "prop_death_community",
+  "mean_dist_to_facility_km",
+
+  # Maternal Age (minus reference)
+  "prop_mage_lt18", "prop_mage_25_30", "prop_mage_31_36", "prop_mage_gt37", "prop_mage_unknown",
+  
+ 
+#Maternal Residence(minus reference)
+"prop_residence_urban", "prop_residence_unknown",
+
+ 
+  # Mother's Marital Status (minus reference)
+  "prop_marital_single", "prop_marital_unknown",
+  
+  # Maternal Education (minus reference)
+  "prop_edu_primary", "prop_edu_secondary", "prop_edu_tertiary", "prop_edu_unknown",
+  
+  # Mother's Occupation (minus reference)
+  "prop_occup_formally_employed", "prop_occup_self_employed",
+  
+  # "prop_occup_unknown", # Removed due to high VIF
+ 
+   # Wealth Index (minus reference)
+  "prop_wealth_poorer", "prop_wealth_middle", "prop_wealth_richer", "prop_wealth_richest", "prop_wealth_missing",
+  
+  # Mother's Religion (minus reference)
+  #"prop_religion_christian", "prop_religion_other",
+  
+  
+  # Other HDSS variables
+  "avg_household_size"
+)
+```
+
+
+
+
+
+
+#VIF test after removing high multicollinear variables
+
+
+
+```{r}
+# Load necessary libraries
+library(car)   # For the vif() function
+library(dplyr)
+library(knitr)
+library(kableExtra)
+
+# --- Prerequisite: Your final_data_imputed data frame is ready ---
+# --- Prerequisite: Your final_predictors vector is ready ---
+
+# =============================================================================
+# SCRIPT: Calculate VIF using a Poisson GLM
+# =============================================================================
+
+# --- 1. Create the formula for the VIF test ---
+# This part of your code is correct.
+vif_formula_string <- paste("death_count ~", paste(final_predictors_adjusted, collapse = " + "))
+vif_formula <- as.formula(vif_formula_string)
+
+# --- 2. Fit a standard (non-spatial) POISSON GLM ---
+# THIS IS THE KEY CHANGE. We use glm() with family = poisson.
+print("--- Fitting diagnostic POISSON model for VIF calculation ---")
+vif_model <- glm(
+  formula = vif_formula, 
+  family = "poisson", 
+  data = final_data_imputed
+)
+
+# --- 3. Calculate and display the VIF values ---
+print("--- Variance Inflation Factor (VIF) Results ---")
+# The vif() function works perfectly on a glm object.
+vif_results <- vif(vif_model)
+print(vif_results)
+
+# --- 4. Check for high VIF values (this part is correct) ---
+high_vif <- vif_results[vif_results > 5]
+if (length(high_vif) > 0) {
+  print("WARNING: High VIF values detected, indicating potential multicollinearity:")
+  print(high_vif)
+} else {
+  print("✅ SUCCESS: No significant multicollinearity detected (all VIFs < 5).")
+}
+
+```
+
+
+
+# Checking for the distribution of death count - Dependent variable
+
+# Visualize the Distribution of death_count (Final EDA Step)
+## Scientific Rationale: We've already established that the data is overdispersed (variance > mean), which is why we're using a Negative Binomial model. A histogram of the raw death counts will visually confirm this and illustrate the nature of your outcome variable. It will show that most EA-months have zero or very few deaths, with a long tail of a few observations with higher counts. This visualization is a powerful justification for using a count model (like Poisson or Negative Binomial) instead of a standard linear model.
+
+
+
+```{r}
+
+# --- Use your final_data_imputed (or the dataset just before imputation) ---
+# The distribution of the outcome is independent of the imputed predictors.
+
+# --- Create the histogram ---
+histogram_death_counts <- ggplot(final_data_imputed_real, aes(x = death_count)) +
+  geom_histogram(
+    binwidth = 1,          # Each bar represents one count (0 deaths, 1 death, etc.)
+    fill = "skyblue",
+    color = "black",
+    boundary = -0.5
+  ) +
+  scale_x_continuous(breaks = scales::pretty_breaks(n = 10)) + # Make x-axis ticks clean
+  labs(
+    title = "Distribution of Monthly Under-Five Death Counts per Enumeration Area",
+    x = "Number of Deaths per Enumeration Area per Month",
+    y = "Frequency",
+    caption = "Data Source: CHAMPS Sierra Leone (2019-2024)"
+  ) +
+  theme_minimal(base_size = 12)
+
+# Display the plot
+print(histogram_death_counts)
+
+# You can also get the summary numbers
+summary(final_data_imputed$death_count)
+
+
+# --- Save the plot ---
+ggsave("./death_count_histogram.pdf", plot = histogram_death_counts, width = 8, height = 6, dpi = 300)
+
+```
+
+
+
+```{r}
+# Load the ggplot2 library if you haven't already
+library(ggplot2)
+
+# --- Use your final_analytical_dataset, which has the non-imputed death_count ---
+
+# --- Create the clean histogram ---
+histogram_death_counts_clean <- ggplot(final_analytical_dataset, aes(x = death_count)) +
+  
+  # --- The geom_histogram() call with precise boundary ---
+  geom_histogram(
+    binwidth = 1,
+    fill = "skyblue",
+    color = "black",
+    # Set the boundary to 0. This makes the bins [0,1), [1,2), etc.
+    # which is intuitive for counts.
+    boundary = 0, 
+    closed = "left" # Ensures a value of '1' falls in the [1,2) bin, not [0,1)
+  ) +
+  
+  # --- THIS IS THE KEY FIX for the axis appearance ---
+  # We manually set the breaks and the limits.
+  scale_x_continuous(
+    # Force the axis labels to be at the whole numbers
+    breaks = 0:max(final_analytical_dataset$death_count, na.rm = TRUE),
+    # Set the visible range to start exactly at 0
+    limits = c(0, max(final_analytical_dataset$death_count, na.rm = TRUE) + 1),
+    expand = c(0, 0) # Remove padding so the '0' bar starts at the y-axis
+  ) +
+  
+  # Also expand the y-axis slightly so the tall bar doesn't touch the top
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.05)) # Add 5% space at the top
+  ) +
+  
+  # --- Titles and Theming ---
+  labs(
+    title = "Distribution of Monthly Under-Five Death Counts per Enumeration Area",
+    x = "Number of Deaths per Enumeration Area per Month",
+    y = "Frequency",
+    caption = "Data Source: CHAMPS Sierra Leone (2019-2024)"
+  ) +
+  theme_bw(base_size = 12) + # theme_bw is often cleaner for publications
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor.x = element_blank()
+  )
+
+# --- Display the plot ---
+print(histogram_death_counts_clean)
+
+# --- Get the summary numbers (this part of your code is correct) ---
+summary(final_analytical_dataset$death_count)
+
+# --- Save the plot ---
+ggsave("figures/death_count_histogram_clean.pdf", plot = histogram_death_counts_clean, width = 8, height = 6)
+
+```
+
+
+
+```{r}
+var(final_data_imputed_real$death_count, na.rm = TRUE) # Variance of the death count
+mean(final_data_imputed_real$death_count, na.rm = TRUE) # Mean of the death count
+```
+
+
+
+
+#Table for mean and variance of death count
+
+```{r}
+    # =============================================================================
+# SCRIPT 1: Create Summary Table for Death Counts
+# =============================================================================
+library(dplyr)
+library(knitr)
+library(kableExtra)
+
+# --- Prerequisite: Ensure your final imputed data is loaded ---
+if (!exists("final_data_imputed_real")) {
+  stop("ERROR: The 'final_data_imputed_real' object was not found. Please run your main analysis script first.")
+}
+# --- Create a directory for the appendix files ---
+if (!dir.exists("tables/appendix_stats")) {
+  dir.create("tables/appendix_stats", recursive = TRUE)
+}
+
+# --- 1. Calculate Summary Statistics for Deaths ---
+mean_deaths <- mean(final_data_imputed_real$death_count, na.rm = TRUE)
+var_deaths <- var(final_data_imputed_real$death_count, na.rm = TRUE)
+
+# --- 2. Create a Data Frame for the Table ---
+death_summary_df <- data.frame(
+  Statistic = c("Mean", "Variance"),
+  Value = c(mean_deaths, var_deaths)
+)
+
+# --- 3. Format and Save the Table ---
+death_table <- death_summary_df %>%
+  kable("html", digits = 4,
+        caption = "Descriptive Statistics for Under-Five Death Counts") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = F) %>%
+  column_spec(1, bold = T)
+
+# Define the file path for saving
+death_table_path <- "tables/appendix_stats/death_count_summary.png"
+save_kable(death_table, file = death_table_path, zoom = 2)
+
+print(paste("Death count summary table saved to:", death_table_path))
+print(death_summary_df)
+  
+```
+
+
+#Spatio-temporal modelling comparison
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Spatio-Temporal Model Comparison using INLA
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(INLA)
+library(dplyr)
+library(gtsummary)  # For the results table
+library(broom) # Required for the custom tidier
+library(tibble) # For rownames_to_column
+library(knitr)
+library(kableExtra)
+
+
+
+# --- Prerequisite: Your final, imputed dataset: 'final_data_imputed' ---
+# --- Prerequisite: Your spatial graph file: 'ea_graph.adj' ---
+
+# =============================================================================
+# PART I: FINAL DATA PREPARATION FOR INLA
+# =============================================================================
+
+# --- 1. Scale the continuous predictor variables ---
+print("--- Scaling continuous predictor variables ---")
+vars_to_scale <- c("total_monthly_rainfall_mm", "mean_monthly_temp_c", 
+                   "mean_dist_to_facility_km", "avg_household_size")
+inla_prep_data <- final_data_imputed_real %>%
+  mutate(across(all_of(vars_to_scale), ~ as.numeric(scale(.))))
+
+# --- 2. Create the numeric indices for INLA ---
+print("--- Creating area_id and time_id indices for INLA ---")
+inla_model_data <- inla_prep_data %>%
+  mutate(
+    area_id = as.numeric(factor(EA_Code)),
+    time_id = as.numeric(factor(month_start))
+  )
+
+
+# --- Prerequisite: Your final, prepared data: 'inla_model_data' ---
+# This data should have scaled continuous predictors, proportional predictors,
+# 'area_id', 'time_id', 'death_count', and 'u5_pop'.
+
+# --- Prerequisite: The spatial graph file ---
+# ea_adj_graph <- inla.read.graph(filename = "ea_graph.adj")
+
+inla_model_data <- inla_model_data %>%
+  mutate(year = year(as.Date(month_start))) %>%
+  mutate(
+    covid_period_2020 = as.factor(ifelse(year == 2020, 1, 0))
+  )
+
+
+# =============================================================================
+# PART I: DEFINE THE MODEL FORMULAS
+# =============================================================================
+
+# --- 1. Define the fixed effects part of the formula ---
+# This part is the same for all models.
+# Use your final list of non-collinear predictors. Remember to omit reference categories.
+fixed_effects_formula <- "death_count ~ 1 + 
+    total_monthly_rainfall_mm + mean_monthly_temp_c + mean_dist_to_facility_km + avg_household_size +
+    prop_female + prop_death_community +
+    prop_mage_lt18 + prop_mage_25_30 + prop_mage_31_36 + prop_mage_gt37 + prop_mage_unknown +
+    prop_marital_single + prop_marital_unknown + 
+    prop_edu_primary + prop_edu_secondary + prop_edu_tertiary + prop_edu_unknown +
+    prop_occup_formally_employed + prop_occup_self_employed +
+    prop_residence_urban + prop_residence_unknown +
+    prop_wealth_poorer + prop_wealth_middle + prop_wealth_richer + prop_wealth_richest + prop_wealth_missing +  covid_period_2020"
+
+# --- 2. Create the four complete formulas ---
+
+# Model 1: Covariates only (standard GLM)
+formula_1 <- as.formula(fixed_effects_formula)
+
+# Model 2: Covariates + Spatial effect
+formula_2 <- as.formula(paste(
+  fixed_effects_formula,
+  "+ f(area_id, model = 'bym2', graph = ea_adj_graph, scale.model = TRUE, constr = TRUE)"
+))
+
+# Model 3: Covariates + Spatial effect + Temporal effect
+formula_3 <- as.formula(paste(
+  fixed_effects_formula,
+  "+ f(area_id, model = 'bym2', graph = ea_adj_graph, scale.model = TRUE, constr = TRUE)",
+  "+ f(time_id, model = 'rw2')"
+))
+
+# Model 4: Covariates + All effects + Spatio-temporal interaction
+# We need to create a space-time index for this model
+inla_model_data <- inla_model_data %>%
+  mutate(spacetime_id = 1:n())
+
+formula_4 <- as.formula(paste(
+  fixed_effects_formula,
+  "+ f(area_id, model = 'bym2', graph = ea_adj_graph, scale.model = TRUE, constr = TRUE)",
+  "+ f(time_id, model = 'rw2')",
+  "+ f(spacetime_id, model = 'iid')" # 'iid' is a simple unstructured interaction
+))
+
+# =============================================================================
+# PART II: FIT THE FOUR MODELS
+# =============================================================================
+# This can take a significant amount of time to run.
+
+# --- Define common INLA control settings ---
+# We use these to ensure the models are comparable and to get the fit statistics.
+control_settings <- list(
+  control.predictor = list(compute = TRUE, link = 1),
+  control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE, config = TRUE) # config=TRUE helps for sampling
+)
+
+# --- Fit Model 1 ---
+print("--- Fitting Model 1: Covariates only ---")
+model_1 <- inla(
+  formula = formula_1,
+  family = "poisson",
+  data = inla_model_data,
+  E = u5_pop, # The population offset
+  control.compute = control_settings$control.compute
+)
+
+# --- Fit Model 2 ---
+print("--- Fitting Model 2: Covariates + Spatial Effect ---")
+model_2 <- inla(
+  formula = formula_2,
+  family = "poisson",
+  data = inla_model_data,
+  E = u5_pop,
+  control.compute = control_settings$control.compute
+)
+
+# --- Fit Model 3 ---
+print("--- Fitting Model 3: Covariates + Spatial + Temporal ---")
+model_3 <- inla(
+  formula = formula_3,
+  family = "poisson",
+  data = inla_model_data,
+  E = u5_pop,
+  control.compute = control_settings$control.compute
+)
+
+# --- Fit Model 4 ---
+print("--- Fitting Model 4: Covariates + Spatial + Temporal + Interaction ---")
+model_4 <- inla(
+  formula = formula_4,
+  family = "poisson",
+  data = inla_model_data,
+  E = u5_pop,
+  control.compute = control_settings$control.compute,
+  # This helps INLA run more stable with complex models
+  control.inla = list(strategy = 'simplified.laplace', int.strategy = 'eb')
+)
+
+# =============================================================================
+# PART III: CREATE A MODEL COMPARISON TABLE
+# =============================================================================
+
+print("--- Creating Model Comparison Table ---")
+# --- Extract the DIC and WAIC from each model ---
+model_comparison_df <- data.frame(
+  Model = c("Model 1: Covariates Only",
+            "Model 2: + Spatial Effect",
+            "Model 3: + Spat. & Temp. Effects",
+            "Model 4: + ST Interaction"),
+  DIC = c(model_1$dic$dic,
+          model_2$dic$dic,
+          model_3$dic$dic,
+          model_4$dic$dic),
+  WAIC = c(model_1$waic$waic,
+           model_2$waic$waic,
+           model_3$waic$waic,
+           model_4$waic$waic)
+)
+
+# --- Format the table for your thesis appendix ---
+library(knitr)
+library(kableExtra)
+
+model_comparison_table = kable(
+  model_comparison_df,
+  caption = "Model Fit Comparison for Spatio-Temporal Models",
+  booktabs = TRUE,
+  digits = 2,
+  align = "lccc"
+) %>%
+  kable_styling(full_width = FALSE) %>%
+  # Highlight the best model (the one with the lowest DIC)
+  row_spec(which.min(model_comparison_df$DIC), bold = TRUE, background = "#D3D3D3")
+
+model_comparison_table
+```
+
+
+
+```{r}
+names(inla_model_data)
+```
+
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Create and Save the Model Comparison Table as a PNG Image
+# =============================================================================
+
+# --- 1. Load Necessary Libraries ---
+# Make sure these are all installed.
+library(knitr)
+library(kableExtra)
+library(dplyr)
+# install.packages("webshot2") # Run this once if needed
+# webshot2::install_phantomjs() # Run this once if needed
+library(webshot2)
+
+
+
+model_comparison_table <- kable(
+  model_comparison_df,
+  caption = "Model Fit Comparison for Spatio-Temporal Models",
+  booktabs = TRUE,
+  digits = 2,
+  align = "lccc"
+) %>%
+  kable_styling(full_width = FALSE, font_size = 14) %>%
+  # Highlight the best model (the one with the lowest DIC)
+  row_spec(which.min(model_comparison_df$DIC), bold = TRUE, background = "#D3D3D3")
+
+# You can display it in RStudio to check it
+# print(model_comparison_table)
+
+# =============================================================================
+# PART II: SAVE THE TABLE TO A FILE
+# =============================================================================
+
+# --- 2. Define the output folder and filename ---
+output_folder_tables <- "tables/"
+dir.create(output_folder_tables, showWarnings = FALSE) # Create folder if it doesn't exist
+
+table_filename_png <- paste0(output_folder_tables, "model_comparison_table.png")
+
+# --- 3. Save the kable object as a PNG file ---
+# The save_kable() function is a convenient wrapper that uses webshot2.
+save_kable(
+  x = model_comparison_table,
+  file = table_filename_png,
+  zoom = 2 # Increase zoom for a higher-resolution final image
+)
+
+print(paste("✅ Model comparison table saved successfully as a PNG image to:", table_filename_png))
+
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+#Spatiotemporal modelling with interaction
+
+```{r}
+# =============================================================================
+# SCRIPT: Fit and Summarize the FINAL Spatio-Temporal Interaction Model
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(INLA)
+library(dplyr)
+library(gtsummary)  # For the results table
+library(broom)
+library(tibble)
+
+# =============================================================================
+# PART I: FINAL DATA PREPARATION FOR INLA (Corrected)
+# =============================================================================
+# --- 1. Scale continuous predictors (this is correct) ---
+print("--- Scaling continuous predictor variables ---")
+vars_to_scale <- c("total_monthly_rainfall_mm", "mean_monthly_temp_c", 
+                   "mean_dist_to_facility_km", "avg_household_size")
+inla_prep_data <- final_data_imputed_real %>%
+  mutate(across(all_of(vars_to_scale), ~ as.numeric(scale(.))))
+
+# --- 2. Create the numeric indices, including the one for the interaction ---
+print("--- Creating area_id, time_id, and spacetime_id indices for INLA ---")
+inla_model_data <- inla_prep_data %>%
+  mutate(
+    area_id = as.numeric(factor(EA_Code)),
+    time_id = as.numeric(factor(month_start)),
+    # This creates a unique ID for every EA-month combination
+    spacetime_id = 1:n() 
+  )
+
+# =============================================================================
+# PART II: DEFINE AND FIT THE FINAL MODEL (MODEL 4)
+# =============================================================================
+
+# --- 3. Define the final model formula with the interaction term ---
+# This is the formula for your best model (Model 4).
+final_formula_interaction <- as.formula(
+  death_count ~ 1 + 
+    total_monthly_rainfall_mm + mean_monthly_temp_c + mean_dist_to_facility_km + avg_household_size +
+    prop_female + prop_death_community +
+    prop_mage_lt18 + prop_mage_25_30 + prop_mage_31_36 + prop_mage_gt37 + prop_mage_unknown +
+    prop_marital_single + prop_marital_unknown + 
+    prop_edu_primary + prop_edu_secondary + prop_edu_tertiary + prop_edu_unknown +
+    prop_occup_formally_employed + prop_occup_self_employed + 
+    prop_residence_urban + prop_residence_unknown +
+    prop_wealth_poorer + prop_wealth_middle + prop_wealth_richer + prop_wealth_richest + prop_wealth_missing +
+    covid_period_2020 + # Adding the COVID-19 period indicator as a fixed effect
+       
+    # Spatio-temporal random effects
+    f(area_id, model = "bym2", graph = "ea_graph.adj", scale.model = TRUE, constr = TRUE) +
+    f(time_id, model = "rw2") +
+    # --- THIS IS THE NEW INTERACTION TERM ---
+    f(spacetime_id, model = "iid") # iid = unstructured (independent) interaction
+)
+
+
+
+print("--- Creating a structural break indicator for the 2020 COVID-19 period ---")
+
+# First, extract the year from your 'month_start' variable
+inla_model_data <- inla_model_data %>%
+  mutate(year = year(as.Date(month_start)))
+
+# Now, create the indicator variable. It will be '1' for 2020, and '0' for all other years.
+# We make it a factor so INLA treats it as a categorical fixed effect.
+inla_model_data <- inla_model_data %>%
+  mutate(
+    covid_period_2020 = as.factor(ifelse(year == 2020, 1, 0))
+  )
+
+# Check the result (optional but good practice)
+# table(inla_model_data$year, inla_model_data$covid_period_2020)
+
+
+  
+
+# --- 4. Fit the final model using INLA ---
+print("--- Fitting Final Spatio-Temporal Interaction Model (this can take a significant amount of time)... ---")
+final_st_interaction_model <- inla(
+  formula = final_formula_interaction,
+  family = "poisson",
+  data = inla_model_data,
+  E = u5_pop,
+  control.predictor = list(compute = TRUE, link = 1),
+  control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE),
+  # Use a more stable strategy for this complex model
+  control.inla = list(strategy = 'simplified.laplace', int.strategy = 'eb')
+)
+
+# --- 5. View the raw summary (optional) ---
+summary(final_st_interaction_model)
+
+# =============================================================================
+# PART III: PRESENT THE RESULTS OF THE FINAL MODEL
+# =============================================================================
+print("--- Formatting INLA Model Results using gtsummary ---")
+
+# --- 5a. Define the main custom tidier function (This is correct) ---
+tidy_inla_exponentiate <- function(x, ...) {
+  summary_fixed <- x$summary.fixed
+  p_vals <- 2 * pmin(sapply(x$marginals.fixed, function(marg) INLA::inla.pmarginal(0, marg)),
+                   1 - sapply(x$marginals.fixed, function(marg) INLA::inla.pmarginal(0, marg)))
+  ret <- summary_fixed %>%
+    as.data.frame() %>%
+    tibble::rownames_to_column(var = "term") %>%
+    mutate(
+      estimate = exp(mean),
+      conf.low = exp(`0.025quant`),
+      conf.high = exp(`0.975quant`),
+      p.value = p_vals
+    ) %>%
+    select(term, estimate, conf.low, conf.high, p.value)
+  return(ret)
+}
+
+# --- 5b. THIS IS THE KEY FIX: Create a "wrapper" function to remove the intercept ---
+# This function calls our main tidier, and then simply filters out the intercept row.
+tidy_inla_no_intercept <- function(x, ...) {
+  # Call the original tidier first
+  res <- tidy_inla_exponentiate(x, ...)
+  # Filter out the row where the term is "(Intercept)"
+  res <- res %>%
+    filter(term != "(Intercept)")
+  return(res)
+}
+
+# --- 7. Create the final results table using your BEST model ---
+model_results_table <- tbl_regression(
+  final_st_interaction_model, # <-- Use the new model with the interaction
+  exponentiate = FALSE, 
+  tidy_fun = tidy_inla_no_intercept,
+  pvalue_fun = ~style_pvalue(.x, digits = 3),
+  
+  # Your label list is correct
+ label = list(
+    total_monthly_rainfall_mm ~ "Rainfall (Total Monthly, mm)",
+    mean_monthly_temp_c ~ "Temperature (Mean Monthly, °C)",
+    mean_dist_to_facility_km ~ "Mean Distance to Facility (km)",
+    avg_household_size ~ "Average Household Size",
+    prop_female ~ "Proportion Female Deaths",
+    prop_death_community ~ "Proportion Community Deaths",
+    prop_mage_lt18 ~ "Prop. Mother Age <18",
+    prop_mage_25_30 ~ "Prop. Mother Age 25-30",
+    prop_mage_31_36 ~ "Prop. Mother Age 31-36",
+    prop_mage_gt37 ~ "Prop. Mother Age >37",
+    prop_mage_unknown ~ "Prop. Mother Age Unknown",
+    prop_marital_single ~ "Prop. Marital Status Single",
+    prop_marital_unknown ~ "Prop. Marital Status Unknown",
+    prop_edu_primary ~ "Prop. Mother Primary Education",
+    prop_edu_secondary ~ "Prop. Mother Secondary Education",
+    prop_edu_tertiary ~ "Prop. Mother Tertiary Education",
+    prop_edu_unknown ~ "Prop. Mother Education Unknown",
+    prop_occup_formally_employed ~ "Prop. Mother Formal Employment", # Corrected typo
+    prop_occup_self_employed ~ "Prop. Mother Self-Employment",   # Corrected typo
+    prop_residence_urban ~ "Prop. Residence Urban",
+    prop_residence_unknown ~ "Prop. Residence Unknown",
+    prop_wealth_poorer ~ "Prop. Wealth Poorer",
+    prop_wealth_middle ~ "Prop. Wealth Middle",
+    prop_wealth_richer ~ "Prop. Wealth Richer",
+    prop_wealth_richest ~ "Prop. Wealth Richest",
+    prop_wealth_missing ~ "Prop. Wealth Missing",
+    covid_period_20201 ~ "COVID-19 Period (2020)"
+  )
+) %>%
+  modify_header(label ~ "**Risk Factor**", estimate ~ "**IRR (95% CI)**") %>%
+  
+  # Step 2: Modify the formatting function for the estimate column
+  # This tells gtsummary how to build the string inside the cells.
+  # We replace the default "CI" with "CrI".
+  modify_fmt_fun(
+    update = estimate ~ function(x) style_ratio(x, digits = 2, ci_abbreviation = "CI"),
+    rows = !is.na(conf.low)
+  ) %>%
+  
+  # --- END OF FIX ---
+  
+  # Add the rest of your formatting
+  modify_caption("**Table 4.Z: Spatio-Temporal Interaction Model of Under-Five Mortality Risk Factors**") %>%
+  bold_labels()
+
+# --- Display the final table ---
+model_results_table
+
+```
+
+
+
+
+
+
+
+#Save spatio-temporal with interaction table
+
+```{r}
+# =============================================================================
+# PART II: SAVE THE TABLE
+# =============================================================================
+
+# --- 3. Save the table as a Word document for your thesis ---
+library(flextable)
+model_results_table %>%
+  as_flex_table() %>%
+  flextable::save_as_docx(path = "tables/ST_model_results_table.docx")
+
+
+```
+
+
+
+
+
+
+
+
+#save png
+
+```{r}
+# =============================================================================
+# PART II: SAVE THE TABLE AS PNG
+# =============================================================================
+
+library(flextable)
+library(webshot2)   # install.packages("webshot2")
+
+# Convert model results to flextable
+ft <- model_results_table %>% as_flex_table()
+
+# Save directly as PNG
+save_as_image(ft, path = "tables/ST_model_results_table.png")
+
+
+
+
+```
+
+
+
+
+
+
+
+#Risk map
+
+
+```{r}
+
+# =============================================================================
+# SCRIPT: Create Final Risk and Uncertainty Maps from INLA Model
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(ggplot2)
+library(sf)
+library(dplyr)
+library(patchwork)
+
+# =============================================================================
+# PART I: PREPARE THE DATA FOR MAPPING (DEFINITIVE FIX)
+# =============================================================================
+
+# --- 1. Create a data frame of the model results ---
+# This will have one row per EA-month.
+model_results_df <- inla_model_data %>%
+  mutate(
+    predicted_rate = final_st_interaction_model$summary.fitted.values$mean,
+    # The rate is deaths per person-month, so the average is sum(deaths)/sum(pop)
+    average_rate = sum(inla_model_data$death_count) / sum(inla_model_data$u5_pop),
+    relative_risk = predicted_rate / average_rate,
+    # Uncertainty: width of the 95% credible interval for the RATE
+    ci_width = final_st_interaction_model$summary.fitted.values$`0.975quant` - 
+               final_st_interaction_model$summary.fitted.values$`0.025quant`
+  )
+
+# --- 2. Aggregate the results over time to get one value per EA ---
+# We will map the AVERAGE risk and uncertainty for each EA over the whole period.
+ea_level_results <- model_results_df %>%
+  group_by(EA_Code) %>%
+  summarise(
+    mean_relative_risk = mean(relative_risk, na.rm = TRUE),
+    mean_ci_width = mean(ci_width, na.rm = TRUE)
+  )
+
+# --- 3. THIS IS THE KEY FIX: Join the results to your EA boundaries shapefile ---
+results_map_data <- ea_boundaries_sf %>%
+  # Ensure the key is a character type for a robust join
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  left_join(
+    ea_level_results %>% mutate(EA_Code = as.character(EA_Code)), 
+    by = "EA_Code"
+  )
+
+# --- Verification ---
+# The result should be an sf object with 509 rows and new columns for risk and uncertainty.
+print("Preview of the final mapping data:")
+glimpse(results_map_data)
+
+
+# =============================================================================
+# PART II: CREATE THE FINAL MAPS
+# =============================================================================
+
+# --- 4. Create the Mean Relative Risk Map ---
+risk_map <- ggplot(data = results_map_data) +
+  geom_sf(aes(fill = mean_relative_risk), color = "white", linewidth = 0.1) +
+  scale_fill_gradient2(
+    name = "Relative Risk (RR)",
+    low = "blue", mid = "white", high = "red",
+    midpoint = 1, # Center the color scale at 1 (average risk)
+    guide = guide_colorbar(barwidth = 1, barheight = 10)
+  ) +
+  labs(title = "A) Mean Predicted Relative Risk of U5M") +
+  theme_void()
+
+# --- 5. Create the Model Uncertainty Map ---
+uncertainty_map <- ggplot(data = results_map_data) +
+  geom_sf(aes(fill = mean_ci_width), color = "white", linewidth = 0.1) +
+  scale_fill_viridis_c(
+    name = "Uncertainty\n(Avg. Width of 95% CrI)",
+    option = "plasma",
+    guide = guide_colorbar(barwidth = 1, barheight = 10)
+  ) +
+  labs(title = "B) Model Uncertainty") +
+  theme_void()
+
+# --- 6. Combine the maps ---
+final_risk_maps <- risk_map + uncertainty_map +
+  plot_layout(guides = "collect") + # Collect legends
+  plot_annotation(
+    title = "Final Model-Based Risk and Uncertainty Maps",
+    caption = "Data Source: CHAMPS Sierra Leone, Bombali District (2019-2024)",
+    theme = theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 16))
+  )
+
+print(final_risk_maps)
+
+```
+
+
+
+
+
+
+
+
+
+
+#Risk map without uncertainty
+```{r}
+# =============================================================================
+# SCRIPT: Create Final Risk and Uncertainty Maps from INLA Model
+# =============================================================================
+
+# --- Load necessary libraries ---
+library(ggplot2)
+library(sf)
+library(dplyr)
+library(patchwork)
+
+# =============================================================================
+# PART I: PREPARE THE DATA FOR MAPPING (DEFINITIVE FIX)
+# =============================================================================
+
+# --- 1. Create a data frame of the model results ---
+# This will have one row per EA-month.
+model_results_df <- inla_model_data %>%
+  mutate(
+    predicted_rate = final_st_interaction_model$summary.fitted.values$mean,
+    # The rate is deaths per person-month, so the average is sum(deaths)/sum(pop)
+    average_rate = sum(inla_model_data$death_count) / sum(inla_model_data$u5_pop),
+    relative_risk = predicted_rate / average_rate,
+    # Uncertainty: width of the 95% credible interval for the RATE
+    ci_width = final_st_interaction_model$summary.fitted.values$`0.975quant` - 
+               final_st_interaction_model$summary.fitted.values$`0.025quant`
+  )
+
+# --- 2. Aggregate the results over time to get one value per EA ---
+# We will map the AVERAGE risk and uncertainty for each EA over the whole period.
+ea_level_results <- model_results_df %>%
+  group_by(EA_Code) %>%
+  summarise(
+    mean_relative_risk = mean(relative_risk, na.rm = TRUE),
+    mean_ci_width = mean(ci_width, na.rm = TRUE)
+  )
+
+# --- 3. THIS IS THE KEY FIX: Join the results to your EA boundaries shapefile ---
+results_map_data <- ea_boundaries_sf %>%
+  # Ensure the key is a character type for a robust join
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  left_join(
+    ea_level_results %>% mutate(EA_Code = as.character(EA_Code)), 
+    by = "EA_Code"
+  )
+
+# --- Verification ---
+# The result should be an sf object with 509 rows and new columns for risk and uncertainty.
+print("Preview of the final mapping data:")
+glimpse(results_map_data)
+
+
+# =============================================================================
+# PART II: CREATE THE FINAL MAPS
+# =============================================================================
+
+# --- 4. Create the Mean Relative Risk Map ---
+risk_map <- ggplot(data = results_map_data) +
+  geom_sf(aes(fill = mean_relative_risk), color = "white", linewidth = 0.1) +
+  scale_fill_gradient2(
+    name = "Relative Risk (RR)",
+    low = "blue", mid = "white", high = "red",
+    midpoint = 1, # Center the color scale at 1 (average risk)
+    guide = guide_colorbar(barwidth = 1, barheight = 10)
+  ) +
+  labs(title = "Mean Predicted Relative Risk of U5M") +
+  theme_void()
+
+
+
+# --- 6. Combine the maps ---
+Model_risk_map <- risk_map +
+  plot_layout(guides = "collect") + # Collect legends
+  plot_annotation(
+    title = "Model-Based Risk Map of Under-Five Mortality in Bombali CHAMPS Catchment Area, Sierra Leone (2019-2024)",
+    caption = "Data Source: CHAMPS Sierra Leone",
+    theme = theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 16))
+  )
+
+print(Model_risk_map)
+```
+
+
+
+
+
+
+
+
+
+#save risk map with uncertainty
+
+
+```{r}
+# --- Assume 'final_risk_maps' is the patchwork object you created ---
+
+# Define the output folder and filename
+output_folder_figures <- "figures/"
+dir.create(output_folder_figures, showWarnings = FALSE)
+
+model_risk_plot <- paste0(output_folder_figures, "model_risk_maps.pdf")
+
+# Save the plot using ggsave()
+# We give it a wider aspect ratio to fit the two maps side-by-side.
+ggsave(
+  filename = model_risk_plot,
+  plot = Model_risk_map,
+  width = 12,  # inches
+  height = 7,   # inches
+  dpi = 300    # high resolution for publication
+)
+```
+
+
+#save the risk map
+
+```{r}
+
+# --- Assume 'final_risk_maps' is the patchwork object you created ---
+
+# Define the output folder and filename
+output_folder_figures <- "figures/"
+dir.create(output_folder_figures, showWarnings = FALSE)
+
+risk_plot <- paste0(output_folder_figures, "final_risk_and_uncertainty_maps.pdf")
+
+# Save the plot using ggsave()
+# We give it a wider aspect ratio to fit the two maps side-by-side.
+ggsave(
+  filename = risk_plot,
+  plot = final_risk_maps,
+  width = 12,  # inches
+  height = 7,   # inches
+  dpi = 300    # high resolution for publication
+)
+
+
+```
+
+
+
+
+
+
+
+#yearly risk map
+
+```{r}
+library(ggplot2)
+library(dplyr)
+library(sf)
+
+# --- Aggregate to EA-Year level
+ea_year_results <- model_results_df %>%
+  group_by(EA_Code, Year = format(as.Date(month_start), "%Y")) %>%  # assumes month_start or similar date field
+  summarise(
+    mean_relative_risk = mean(relative_risk, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# --- Join with boundaries
+results_map_yearly <- ea_boundaries_sf %>%
+  mutate(EA_Code = as.character(EA_Code)) %>%
+  left_join(
+    ea_year_results %>% mutate(EA_Code = as.character(EA_Code)),
+    by = "EA_Code"
+  )
+
+# --- Plot: Risk map faceted by year
+risk_map_per_year <- ggplot(data = results_map_yearly) +
+  geom_sf(aes(fill = mean_relative_risk), color = "white", linewidth = 0.1) +
+  scale_fill_gradient2(
+    name = "Mean Relative Risk (RR)",
+    low = "blue", mid = "white", high = "red",
+    midpoint = 1, 
+    guide = guide_colorbar(barwidth = 1, barheight = 12)
+  ) +
+  facet_wrap(~Year) +
+  labs(
+    title = "Mean Predicted Relative Risk of U5M by Year",
+    caption = "Data Source: CHAMPS Sierra Leone, Bombali District (2019–2024)"
+  ) +
+  theme_void() +
+  theme(
+    strip.text = element_text(face = "bold", size = 12),
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 16)
+  )
+
+print(risk_map_per_year)
+
+```
+
+
+
+
+
+
+#save yearly risk map
+
+
+
+```{r}
+# --- Assume 'final_risk_maps' is the patchwork object you created ---
+
+# Define the output folder and filename
+output_folder_figures <- "figures/"
+dir.create(output_folder_figures, showWarnings = FALSE)
+
+risk_plot_year <- paste0(output_folder_figures, "final_risk_year.pdf")
+
+# Save the plot using ggsave()
+# We give it a wider aspect ratio to fit the two maps side-by-side.
+ggsave(
+  filename = risk_plot_year,
+  plot = risk_map_per_year,
+  width = 12,  # inches
+  height = 7,   # inches
+  dpi = 300    # high resolution for publication
+)
+
+```
+
+
+
+
+
+
+#model validation
+
+```{r}
+cpo_values <- final_st_interaction_model$cpo$cpo
+
+# Calculate the logarithmic score. A lower score is better.
+# We use na.rm = TRUE as a safeguard in case any CPO calculations failed.
+log_score_cpo <- -sum(log(cpo_values), na.rm = TRUE)
+
+# Print the result to use in your thesis
+print(paste("CPO Logarithmic Score:", round(log_score_cpo, 2)))
+```
+
+
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Plotting CPO Values for Model Diagnostics
+# =============================================================================
+library(ggplot2) # We'll use ggplot2 for a more professional-looking plot
+
+# --- Step 1: Extract the CPO values from your INLA model object ---
+# Replace 'your_final_inla_model' with the name of your fitted model
+cpo_values <- final_st_interaction_model$cpo$cpo
+
+# Create a data frame for plotting. This is the standard way to work with ggplot2.
+# We add an 'index' column to represent each individual observation.
+cpo_df <- data.frame(
+  index = 1:length(cpo_values),
+  cpo = cpo_values
+)
+
+# It's good practice to check if any CPO calculations failed (they will appear as NA)
+cpo_df <- na.omit(cpo_df)
+
+
+# --- Step 2: Create the Diagnostic Plot ---
+# This plot will show each observation's CPO value and a red dashed line
+# at the common heuristic threshold of 0.01.
+
+cpo_diagnostic_plot <- ggplot(cpo_df, aes(x = index, y = cpo)) +
+  # Add the points
+  geom_point(alpha = 0.6, color = "darkblue", size = 1.5) +
+  
+  # Add the heuristic threshold line for outlier detection
+  geom_hline(yintercept = 0.01, linetype = "dashed", color = "red", size = 1) +
+  
+  # Add a text label explaining the threshold line
+  annotate(
+    "text",
+    x = nrow(cpo_df) * 0.1, # Position the text at 10% of the x-axis
+    y = 0.015,             # Position it just above the line
+    label = "Heuristic threshold for potential outliers (CPO < 0.01)",
+    color = "red",
+    size = 3.5
+  ) +
+  
+  # Add clear labels and a title
+  labs(
+    title = "Model Diagnostic: CPO Values for Outlier Detection",
+    subtitle = "Assessing the predictive performance for each observation",
+    x = "Observation Index",
+    y = "Conditional Predictive Ordinate (CPO) Value"
+  ) +
+  
+  # Use a clean, professional theme
+  theme_minimal() +
+  
+  # Center the title
+  theme(plot.title = element_text(hjust = 0.5))
+
+# --- Step 3: Display the plot in RStudio ---
+print(cpo_diagnostic_plot)
+
+
+# --- (Optional but Recommended) Save the plot for your thesis appendix ---
+ggsave(
+  "figures/cpo_diagnostic_plot.pdf",
+  plot = cpo_diagnostic_plot,
+  width = 8,
+  height = 6,
+  dpi = 300 # High resolution for printing
+)
+
+# --- (Optional Advanced Diagnostic): Plotting on a Log Scale ---
+# If you have extreme outliers, they can "squish" all the other points to the top.
+# Plotting the y-axis on a log scale can make the distribution clearer.
+cpo_diagnostic_plot_log <- cpo_diagnostic_plot +
+  scale_y_log10() +
+  labs(
+    title = "Model Diagnostic: CPO Values (Log Scale)",
+    y = "CPO Value (Log10 Scale)"
+  )
+
+# print(cpo_diagnostic_plot_log)
+```
+
+
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Plotting CPO Values for Model Diagnostics (Improved Visualization)
+# =============================================================================
+library(ggplot2)
+
+# --- Step 1: Extract CPO values (as before) ---
+# Replace 'your_final_inla_model' with the name of your fitted model
+cpo_values <- final_st_interaction_model$cpo$cpo
+
+cpo_df <- data.frame(
+  index = 1:length(cpo_values),
+  cpo = cpo_values
+)
+cpo_df <- na.omit(cpo_df)
+
+# =============================================================================
+# PLOT 1: ZOOMED VIEW OF THE LOWER BAND (RECOMMENDED)
+# =============================================================================
+# This plot focuses on the CPO values between 0 and 0.2, which is where the
+# interesting variation and potential outliers are located.
+
+cpo_zoomed_plot <- ggplot(cpo_df, aes(x = index, y = cpo)) +
+  geom_point(alpha = 0.6, color = "darkblue", size = 1.5) +
+  geom_hline(yintercept = 0.01, linetype = "dashed", color = "red", size = 1) +
+  
+  # This is the key line that "zooms in" the view
+  coord_cartesian(ylim = c(0, 0.2)) +
+  
+  # Add the text label, now clearly visible within the zoomed area
+  annotate(
+    "text", x = nrow(cpo_df) * 0.25, y = 0.02, # Adjusted position for clarity
+    label = "Heuristic threshold for potential outliers (CPO < 0.01)",
+    color = "red", size = 3.5
+  ) +
+  
+  labs(
+    title = "Model Diagnostic: CPO Values for Non-Zero Observations",
+    subtitle = "Zoomed view to inspect potential outliers",
+    x = "Observation Index",
+    y = "Conditional Predictive Ordinate (CPO) Value"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+
+print(cpo_zoomed_plot)
+
+# Save the zoomed plot
+ggsave(
+  "tables/cpo_zoomed_plot.png",
+  plot = cpo_zoomed_plot,
+  width = 8, height = 6, dpi = 300
+)
+
+
+# =============================================================================
+# PLOT 2: LOGARITHMIC SCALE (ALTERNATIVE VIEW)
+# =============================================================================
+# This plot shows all points but uses a log scale to expand the lower values.
+
+cpo_log_plot <- ggplot(cpo_df, aes(x = index, y = cpo)) +
+  geom_point(alpha = 0.6, color = "darkgreen", size = 1.5) +
+  geom_hline(yintercept = 0.01, linetype = "dashed", color = "red", size = 1) +
+  
+  # This is the key line that changes the y-axis scale
+  scale_y_log10() +
+  
+  labs(
+    title = "Model Diagnostic: CPO Values on a Logarithmic Scale",
+    subtitle = "Log scale expands the view of low CPO values",
+    x = "Observation Index",
+    y = "CPO Value (Log10 Scale)"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+
+print(cpo_log_plot)
+
+# Save the log plot
+ggsave(
+  "figures/cpo_log_plot.pdf",
+  plot = cpo_log_plot,
+  width = 8, height = 6, dpi = 300
+)
+
+```
+
+
+
+
+
+
+
+#CPO OUTLIER
+
+```{r}
+
+
+# =============================================================================
+# SCRIPT: Investigating CPO Outliers
+# =============================================================================
+
+# --- Step 1: Identify the Outliers ---
+# We'll create a data frame of your original data and add the CPO values to it.
+
+# Make sure your original data has a unique row number or index
+# If it doesn't, we can add one.
+if (!"observation_id" %in% names(final_data_imputed_real)) {
+  final_data_imputed_real$observation_id <- 1:nrow(final_data_imputed_real)
+}
+
+# Add the CPO values to your original dataset
+# Make sure the model object and data align
+data_with_cpo <- final_data_imputed_real
+data_with_cpo$cpo <- final_st_interaction_model$cpo$cpo
+
+# --- Step 2: Filter for the Outliers ---
+# Let's define outliers as those with a CPO value below our visual threshold, e.g., 0.001 (1e-03)
+outliers_df <- data_with_cpo %>%
+  filter(cpo < 0.001) %>%
+  # Arrange by the CPO value to see the most extreme outliers first
+  arrange(cpo)
+
+# --- Step 3: Examine the Outliers ---
+print("--- Most Extreme Outlier Observations (Lowest CPO) ---")
+# This will show you the original data for the most poorly predicted observations
+print(head(outliers_df))
+
+# You can also get a summary
+print("--- Summary of Outlier Characteristics ---")
+# For example, which EAs appear most often?
+print(table(outliers_df$EA_Code))
+
+# What was the death count in these outlier observations?
+print(summary(outliers_df$death_count))
+
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+#GWR
+
+```{r}
+# =============================================================================
+# SCRIPT: Geographically Weighted Regression - FINAL WORKING VERSION
+# Method: Parsimonious Log-Transformed Rate Model
+# =============================================================================
+
+# --- 1. Load necessary libraries ---
+library(spgwr)
+library(sf)
+library(dplyr)
+library(ggplot2)
+
+print("--- Aggregating spatio-temporal data for GWR ---")
+
+# Define the list of predictor variables we intend to use in the final model.
+# This ensures we only process the columns we actually need.
+gwr_predictors <- c(
+  "prop_death_community", "prop_edu_unknown", "prop_religion_other",
+  "prop_wealth_richer", "prop_wealth_poorer", "prop_wealth_missing"
+)
+
+gwr_aggregated_data <- final_data_imputed %>%
+  group_by(EA_Code) %>%
+  # <<< KEY FIX HERE: We are now being specific.
+  summarise(
+    # First, SUM the count and population data
+    total_death_count = sum(death_count, na.rm = TRUE),
+    total_u5_pop = sum(u5_pop, na.rm = TRUE),
+
+    # Second, calculate the MEAN only for the specific numeric predictors we need
+    across(
+      .cols = all_of(gwr_predictors),
+      .fns = ~mean(., na.rm = TRUE)
+    )
+  ) %>%
+  ungroup()
+
+# Join aggregated data to the spatial geometries
+gwr_data_sf <- ea_map_for_clustering %>%
+  select(EA_Code, geometry) %>%
+  left_join(gwr_aggregated_data, by = "EA_Code") %>%
+  # Create the log-transformed mortality rate as the response variable
+  filter(!is.na(total_death_count), total_u5_pop > 0) %>%
+  mutate(log_mortality_rate = log((total_death_count + 0.5) / total_u5_pop)) %>%
+  # Final cleaning step: remove any rows with non-finite numbers (NaN, Inf)
+  filter(if_all(where(is.numeric), is.finite))
+
+print(paste("Prepared data for", nrow(gwr_data_sf), "EAs for GWR analysis."))
+
+
+# --- 3. Define the GWR Formula ---
+# Using the parsimonious formula you provided, which is excellent for stability.
+gwr_formula_stable <- log_mortality_rate ~ prop_death_community + prop_edu_unknown +
+    prop_religion_other + prop_wealth_richer + prop_wealth_poorer +
+    prop_wealth_missing
+
+print("--- Using the following stable formula for GWR: ---")
+print(gwr_formula_stable)
+
+# --- 4. Determine Optimal GWR Bandwidth ---
+# This will now work because gwr_data_sf is no longer empty.
+sp_data_gwr <- as(gwr_data_sf, "Spatial")
+print("--- Determining optimal GWR bandwidth (this may take a few minutes)... ---")
+gwr_bandwidth_stable <- gwr.sel(
+  formula = gwr_formula_stable,
+  data = sp_data_gwr,
+  verbose = TRUE,
+  adapt = TRUE
+)
+
+# --- 5. Fit the Final, Stable GWR Model ---
+print("--- Fitting the final Geographically Weighted Regression model... ---")
+gwr_model_stable <- gwr(
+  formula = gwr_formula_stable,
+  data = sp_data_gwr,
+  adapt = gwr_bandwidth_stable,
+  hatmatrix = TRUE
+)
+
+# --- 6. Print and Visualize Results ---
+# These commands will now succeed.
+print("--- Final GWR Model Results ---")
+print(gwr_model_stable)
+
+gwr_results_sf <- st_as_sf(gwr_model_stable$SDF)
+print("--- Generating example map of GWR coefficients ---")
+ggplot(gwr_results_sf) +
+  geom_sf(aes(fill = prop_death_community), color = NA) +
+  scale_fill_viridis_c() +
+  labs(
+    title = "Spatially Varying Coefficient of 'Proportion of Community Deaths'",
+    fill = "Local Coefficient"
+    ) +
+  theme_void()
+```
+
+
+
+
+```{r}
+# Make sure your result is an 'sf' object. If it came from spgwr, it is.
+# gwr_results_sf <- st_as_sf(gwr_model_stable$SDF)
+
+library(ggplot2)
+
+# Create the plot
+community_death_map <- ggplot(data = gwr_results_sf) +
+  geom_sf(aes(fill = prop_death_community), color = NA) + # color = NA removes polygon borders
+  # Use the 'viridis' color scale, which is colorblind-friendly and prints well in grayscale
+  scale_fill_viridis_c(option = "D") +
+  # Add improved titles and labels
+  labs(
+    title = "Spatially Varying Association Between Community Deaths and Child Mortality",
+    subtitle = "Results from Geographically Weighted Regression",
+    fill = "Local\nCoefficient", # Legend title with a line break
+    caption = "Data Source: [Your Data Source Here]"
+  ) +
+  # Use a minimal theme, perfect for maps
+  theme_void() +
+  # Improve the positioning and style of the title and legend
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    legend.position = "right"
+  )
+
+# Display the map in RStudio
+print(community_death_map)
+
+# Save the map as a high-resolution file for your thesis
+ggsave(
+  filename = "tables/gwr_community_death_map.png",
+  plot = community_death_map,
+  width = 7,
+  height = 8,
+  dpi = 300 # High resolution for printing
+)
+```
+
+
+
+
+
+
+#Convegence and plausibility of significant variable
+
+```{r}
+# =============================================================================
+# SCRIPT 2: Generate Final Diagnostic Plots (Definitive Version)
+# =============================================================================
+library(mice)
+library(dplyr)
+
+# --- Prerequisite: Ensure your MICE 'mids' object is loaded ---
+# This is the object created directly by the mice() function, NOT by complete().
+# Let's assume it is named 'imputed_datasets'.
+if (!exists("imputed_datasets")) {
+  stop("ERROR: The 'imputed_datasets' object was not found. Please load the .rds file from your imputation script.")
+}
+if (!is.mids(imputed_datasets)) {
+  stop("ERROR: The object is not a valid 'mids' object. It might be a regular data frame.")
+}
+
+# --- Create a directory for the appendix files ---
+if (!dir.exists("tables/appendix_imputation")) {
+  dir.create("tables/appendix_imputation", recursive = TRUE)
+}
+
+# --- Step 1: Define Your Key Significant Variables ---
+key_vars <- c(
+  "prop_wealth_richer",
+  "prop_edu_tertiary",
+  "prop_occup_self_employed"
+)
+
+# --- Step 2: Validate Variable Names and Generate CONVERGENCE Plot ---
+print("--- 1. Generating Convergence Plot for Key Variables ---")
+
+# Get the names of variables that were actually imputed from the MICE object.
+imputed_variable_names <- colnames(imputed_datasets$imp)
+valid_key_vars <- intersect(key_vars, imputed_variable_names)
+
+if (length(valid_key_vars) == 0) {
+  print("❌ ERROR: None of the specified key_vars were found in the imputed dataset.")
+} else {
+  print(paste("Found", length(valid_key_vars), "valid variables to plot for convergence."))
+  
+  # Save the plot
+  convergence_plot_path <- "tables/appendix_imputation/key_vars_convergence_plot.png"
+  png(convergence_plot_path, width = 10, height = 8, units = "in", res = 300)
+  par(mfrow = c(2, 2)) # Layout for up to 4 plots
+  
+  # <<< CORRECT USAGE: Pass the MICE object to plot() >>>
+  plot(imputed_datasets, valid_key_vars)
+  
+  dev.off()
+  print(paste("Convergence plot saved to:", convergence_plot_path))
+}
+
+
+# --- Step 3: Generate and Save the PLAUSIBILITY Plots ---
+print("--- 2. Generating Plausibility (Density) Plots for Key Variables ---")
+
+if (length(valid_key_vars) == 0) {
+  print("--- Skipping plausibility plots because no valid variables were found. ---")
+} else {
+  if (!dir.exists("tables/appendix_imputation/plausibility_plots")) {
+    dir.create("tables/appendix_imputation/plausibility_plots")
+  }
+
+  for (variable in valid_key_vars) {
+    # Check for sufficient observed data within the MICE object
+    observed_count <- sum(!is.na(imputed_datasets$data[[variable]]))
+    if (observed_count < 2) {
+      print(paste("--> Skipping plot for '", variable, "' due to insufficient observed data.", sep=""))
+      next
+    }
+    
+    filename <- paste0("tables/appendix_imputation/plausibility_plots/densityplot_", variable, ".png")
+    png(filename, width = 8, height = 6, units = "in", res = 300)
+    
+    # <<< CORRECT USAGE: Pass the MICE object to densityplot() >>>
+    p <- densityplot(
+      imputed_datasets,
+      as.formula(paste("~", variable, "| .imp")),
+      main = paste("Observed (blue) vs. Imputed (red) for:", variable)
+    )
+    print(p)
+    dev.off()
+    
+    print(paste("Saved plot for", variable, "to:", filename))
+  }
+  print("--- All diagnostic plots for key variables have been generated. ---")
+}
+  
+```
+
+
+
+
+
+
+
+
+#Temperature and Rainfall
+
+```{r}
+   # =============================================================================
+# SCRIPT: Plot Temporal Dynamics of Environmental Covariates
+# =============================================================================
+library(ggplot2)
+library(dplyr)
+library(tidyr) # For pivot_longer
+library(lubridate) # For handling dates
+
+# --- 1. Prepare the Data ---
+# We need to calculate the average rainfall and temperature for each month across all EAs.
+
+environmental_summary <- final_data_imputed_real %>%
+  # Ensure month_start is a date object
+  mutate(month_start = as.Date(month_start)) %>%
+  
+  # Group by each month
+  group_by(month_start) %>%
+  
+  # Calculate the mean of rainfall and temperature for that month
+  summarise(
+    Rainfall = mean(total_monthly_rainfall_mm, na.rm = TRUE),
+    Temperature = mean(mean_monthly_temp_c, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# --- 2. Reshape the Data for Plotting ---
+# ggplot2 works best with "long" data. We'll pivot the data so we have one
+# column for the variable name ('Rainfall' or 'Temperature') and one for the value.
+environmental_long <- environmental_summary %>%
+  pivot_longer(
+    cols = c("Rainfall", "Temperature"),
+    names_to = "Variable",
+    values_to = "Value"
+  )
+
+# --- 3. Create the Plot ---
+# We'll use facets to create two separate panels (one for rainfall, one for temp)
+# that share the same x-axis (time). This is the clearest way to show the inverse pattern.
+
+environmental_plot <- ggplot(environmental_long, aes(x = month_start, y = Value)) +
+  # Add a line and points for clarity
+  geom_line(aes(color = Variable), size = 1) +
+  geom_point(aes(color = Variable), size = 2) +
+  
+  # This is the key part: create two vertical panels
+  facet_wrap(~ Variable, ncol = 1, scales = "free_y") +
+  
+  # Use specific colors for clarity
+  scale_color_manual(values = c("Rainfall" = "dodgerblue", "Temperature" = "firebrick")) +
+  
+  # Add clear labels and a title
+  labs(
+    title = "Seasonal Dynamics of Environmental Covariates in Bombali District",
+    subtitle = "Monthly Averages (2019-2024)",
+    x = "Year",
+    y = NULL # The y-axis labels will be set by the facet titles
+  ) +
+  
+  # Use a clean theme and improve readability
+  theme_bw() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    legend.position = "none", # Hide the legend as the colors are self-explanatory
+    strip.text = element_text(face = "bold") # Make facet titles (Rainfall, Temp) bold
+  )
+
+# Display the plot
+print(environmental_plot)
+
+# --- 4. Save the Plot ---
+ggsave(
+  "figures/environmental_timeseries_plot.png",
+  plot = environmental_plot,
+  width = 10,
+  height = 7,
+  dpi = 300
+)
+
+print("--- Environmental time-series plot saved to figures/environmental_timeseries_plot.png ---")
+  
+```
+
+
+#Covergence and plausibility of significant variable
+
+
+```{r}
+# =============================================================================
+# SCRIPT: Generate Final Diagnostic Plots for Key Significant Variables
+# =============================================================================
+library(mice)
+library(dplyr)
+library(patchwork) # For combining plausibility plots
+library(ggplot2)   # For building the plausibility plots
+
+# --- Prerequisite: Ensure your MICE 'mids' object is loaded ---
+if (!exists("imputed_datasets")) {
+  stop("ERROR: The 'imputed_datasets' object was not found. Please load the .rds file first.")
+}
+if (!is.mids(imputed_datasets)) {
+  stop("ERROR: The object is not a valid 'mids' object.")
+}
+
+# --- Create a directory for the appendix files ---
+if (!dir.exists("tables/appendix_imputation")) {
+  dir.create("tables/appendix_imputation", recursive = TRUE)
+}
+
+# --- Step 1: Define Your Key Significant Variables and Their "Pretty" Names ---
+# Based on your NEW results table.
+key_vars_map <- c(
+  "Prop. Mother Tertiary Education" = "prop_edu_tertiary",
+  "Prop. Mother Self-Employment" = "prop_occup_self_employed",
+  "Mean Distance to Facility (km)" = "mean_dist_to_facility_km"
+)
+
+# Find which of your chosen variables actually exist in the imputed data
+valid_key_vars_map <- key_vars_map[unname(key_vars_map) %in% colnames(imputed_datasets$imp)]
+
+
+# =============================================================================
+# CONVERGENCE PLOT
+# =============================================================================
+print("--- 1. Generating Convergence Plot for Key Variables ---")
+
+if (length(valid_key_vars_map) == 0) {
+  print("❌ ERROR: None of the specified key_vars were found in the imputed dataset.")
+} else {
+  convergence_plot_path <- "tables/appendix_imputation/key_vars_convergence_plot.png"
+  png(convergence_plot_path, width = 12, height = 5, units = "in", res = 300)
+  # Layout for 3 variables: 1 row, 3 columns
+  par(mfrow = c(1, 3)) 
+  plot(imputed_datasets, unname(valid_key_vars_map))
+  dev.off()
+  print(paste("Convergence plot saved to:", convergence_plot_path))
+}
+
+
+# =============================================================================
+# PLAUSIBILITY PLOTS (Combined into one figure)
+# =============================================================================
+print("--- 2. Generating Patched Plausibility (Density) Plots ---")
+
+if (length(valid_key_vars_map) == 0) {
+  print("--- Skipping plausibility plots because no valid variables were found. ---")
+} else {
+  # --- Step 2a: Prepare data for ggplot2 ---
+  imputed_long_df <- complete(imputed_datasets, "long", include = TRUE) %>%
+    select(.imp, .id, all_of(unname(valid_key_vars_map))) %>%
+    tidyr::pivot_longer(cols = -.imp:-.id, names_to = "variable", values_to = "value") %>%
+    mutate(DataType = ifelse(.imp == 0, "Observed", "Imputed"))
+
+  # --- Step 2b: Create a list of individual ggplot objects ---
+  plausibility_plot_list <- list()
+  for (i in 1:length(valid_key_vars_map)) {
+    pretty_name <- names(valid_key_vars_map)[i]
+    code_name <- valid_key_vars_map[i]
+    
+    plot_data <- imputed_long_df %>% filter(variable == code_name)
+    
+    p <- ggplot(plot_data, aes(x = value, group = .imp, color = DataType)) +
+      geom_density() +
+      scale_color_manual(values = c("Observed" = "dodgerblue", "Imputed" = "red")) +
+      labs(title = pretty_name, x = NULL, y = "Density") +
+      theme_bw() +
+      theme(legend.position = "none")
+      
+    plausibility_plot_list[[i]] <- p
+  }
+
+  # --- Step 2c: Combine the plots using patchwork ---
+  combined_plausibility_plot <- wrap_plots(plausibility_plot_list, ncol = 3) +
+    plot_layout(guides = "collect") +
+    plot_annotation(
+      title = "Plausibility of Imputed Values for Key Predictors",
+      subtitle = "Distribution of Observed (blue) vs. Imputed (red) Data",
+      theme = theme(plot.title = element_text(hjust = 0.5, face="bold"),
+                    plot.subtitle = element_text(hjust = 0.5))
+    ) & 
+    theme(legend.position = "bottom")
+
+  # --- Step 2d: Save the final, patched plot ---
+  plausibility_plot_path <- "tables/appendix_imputation/patched_plausibility_plot.png"
+  ggsave(
+    plausibility_plot_path,
+    plot = combined_plausibility_plot,
+    width = 12,
+    height = 5,
+    dpi = 300
+  )
+  print(paste("Patched plausibility plot saved to:", plausibility_plot_path))
+}
+```
+
+
+
+
+
+#sensitivity analysis
+```{r}
+
+# =============================================================================
+# PART IV: SENSITIVITY ANALYSIS - EXCLUDING 2020 DATA (ROBUST VERSION)
+# =============================================================================
+print("--- STARTING SENSITIVITY ANALYSIS: EXCLUDING 2020 DATA ---")
+
+# --- Step 1 & 2: Create data and formula (This part is correct) ---
+data_without_2020 <- inla_model_data %>%
+  filter(year != 2020) %>%
+  mutate(time_id = as.numeric(factor(month_start)), spacetime_id = 1:n())
+
+formula_sensitivity <- as.formula(
+  death_count ~ 1 + 
+    # ... (your full formula without the covid term) ...
+    total_monthly_rainfall_mm + mean_monthly_temp_c + mean_dist_to_facility_km + avg_household_size +
+    prop_female + prop_death_community +
+    prop_mage_lt18 + prop_mage_25_30 + prop_mage_31_36 + prop_mage_gt37 + prop_mage_unknown +
+    prop_marital_single + prop_marital_unknown + 
+    prop_edu_primary + prop_edu_secondary + prop_edu_tertiary + prop_edu_unknown +
+    prop_occup_formally_employed + prop_occup_self_employed + 
+    prop_residence_urban + prop_residence_unknown +
+    prop_wealth_poorer + prop_wealth_middle + prop_wealth_richer + prop_wealth_richest + prop_wealth_missing +
+    f(area_id, model = "bym2", graph = "ea_graph.adj", scale.model = TRUE, constr = TRUE) +
+    f(time_id, model = "rw2") +
+    f(spacetime_id, model = "iid")
+)
+
+# --- Step 3: Fit the sensitivity model (This part is correct) ---
+print("--- Fitting the sensitivity model... ---")
+sensitivity_model_no_2020 <- inla(
+  formula = formula_sensitivity, family = "poisson", data = data_without_2020, E = u5_pop,
+  control.predictor = list(compute = TRUE, link = 1),
+  control.inla = list(strategy = 'simplified.laplace', int.strategy = 'eb')
+)
+
+# --- Step 4: Create and save the comparison table (REVISED) ---
+print("--- Creating the sensitivity analysis comparison table ---")
+
+# Tidy function is correct
+tidy_inla_exponentiate <- function(x) {
+  ret <- x$summary.fixed %>% as.data.frame() %>% tibble::rownames_to_column(var = "term") %>%
+    mutate(irr = exp(mean), ci_low = exp(`0.025quant`), ci_high = exp(`0.975quant`)) %>%
+    select(term, irr, ci_low, ci_high)
+  return(ret)
+}
+
+results_full_model <- tidy_inla_exponentiate(final_st_interaction_model)
+results_sensitivity_model <- tidy_inla_exponentiate(sensitivity_model_no_2020)
+
+sensitivity_table <- results_full_model %>%
+  filter(term != "(Intercept)" & term != "covid_period_20201") %>%
+  mutate(result_full_model = paste0(round(irr, 2), " [", round(ci_low, 2), ", ", round(ci_high, 2), "]")) %>%
+  select(term, result_full_model) %>%
+  left_join(
+    results_sensitivity_model %>%
+      mutate(result_sensitivity = paste0(round(irr, 2), " [", round(ci_low, 2), ", ", round(ci_high, 2), "]")) %>%
+      select(term, result_sensitivity),
+    by = "term"
+  )
+
+# <<< KEY FIX HERE: Create the label map manually as a named vector >>>
+# This gives you full control and avoids mismatches.
+# The 'name' is the PRETTY label, the 'value' is the EXACT code name from the model.
+pretty_labels_map <- c(
+  "Rainfall (Total Monthly, mm)" = "total_monthly_rainfall_mm",
+  "Temperature (Mean Monthly, °C)" = "mean_monthly_temp_c",
+  "Mean Distance to Facility (km)" = "mean_dist_to_facility_km",
+  "Average Household Size" = "avg_household_size",
+  "Proportion Female Deaths" = "prop_female",
+  "Proportion Community Deaths" = "prop_death_community",
+  "Prop. Mother Age <18" = "prop_mage_lt18",
+  "Prop. Mother Age 25-30" = "prop_mage_25_30",
+  "Prop. Mother Age 31-36" = "prop_mage_31_36",
+  "Prop. Mother Age >37" = "prop_mage_gt37",
+  "Prop. Mother Age Unknown" = "prop_mage_unknown",
+  "Prop. Marital Status Single" = "prop_marital_single",
+  "Prop. Marital Status Unknown" = "prop_marital_unknown",
+  "Prop. Mother Primary Education" = "prop_edu_primary",
+  "Prop. Mother Secondary Education" = "prop_edu_secondary",
+  "Prop. Mother Tertiary Education" = "prop_edu_tertiary",
+  "Prop. Mother Education Unknown" = "prop_edu_unknown",
+  "Prop. Mother Formal Employment" = "prop_occup_formally_employed",
+  "Prop. Mother Self-Employment" = "prop_occup_self_employed",
+  "Prop. Residence Urban" = "prop_residence_urban",
+  "Prop. Residence Unknown" = "prop_residence_unknown",
+  "Prop. Wealth Poorer" = "prop_wealth_poorer",
+  "Prop. Wealth Middle" = "prop_wealth_middle",
+  "Prop. Wealth Richer" = "prop_wealth_richer",
+  "Prop. Wealth Richest" = "prop_wealth_richest",
+  "Prop. Wealth Missing" = "prop_wealth_missing"
+)
+
+# Convert the map to a data frame for joining
+labels_df <- data.frame(
+  term = unname(pretty_labels_map),
+  `Risk Factor` = names(pretty_labels_map),
+  stringsAsFactors = FALSE,
+  check.names = FALSE
+)
+
+# Join the pretty labels to your results and select final columns
+sensitivity_table_final <- sensitivity_table %>%
+  left_join(labels_df, by = "term") %>%
+  select(`Risk Factor`, result_full_model, result_sensitivity)
+
+# Format and save the table
+sensitivity_kable <- kable(
+  sensitivity_table_final, "html",
+  col.names = c("Risk Factor", "Main Model IRR (95% CrI)", "Sensitivity Model IRR (95% CrI)"),
+  caption = "Sensitivity Analysis: Comparison of Model Coefficients With and Without 2020 Data"
+) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = F) %>%
+  column_spec(1, bold = T)
+
+sensitivity_table_path <- "tables/appendix_imputation/sensitivity_analysis_table.png"
+save_kable(sensitivity_kable, file = sensitivity_table_path, zoom = 1.5)
+print(paste("Sensitivity analysis table saved successfully to:", sensitivity_table_path))
+```
+
+
+
+
+
+
+
+
+
+```{r}
+# =============================================================================
+# PART IV: SENSITIVITY ANALYSIS - CREATE AND SAVE FINAL TABLE (SIMPLIFIED & CORRECTED)
+# =============================================================================
+
+print("--- 4. Creating and saving the final comparison table with significance ---")
+
+# --- Step 4a: Tidy function to get IRR, CI, and p-value (this is correct) ---
+tidy_inla_with_pvals <- function(x) {
+  summary_fixed <- x$summary.fixed
+  p_vals <- 2 * pmin(sapply(x$marginals.fixed, function(marg) INLA::inla.pmarginal(0, marg)),
+                   1 - sapply(x$marginals.fixed, function(marg) INLA::inla.pmarginal(0, marg)))
+  ret <- summary_fixed %>%
+    as.data.frame() %>%
+    tibble::rownames_to_column(var = "term") %>%
+    mutate(
+      irr = exp(mean),
+      ci_low = exp(`0.025quant`),
+      ci_high = exp(`0.975quant`),
+      p.value = p_vals
+    ) %>%
+    select(term, irr, ci_low, ci_high, p.value)
+  return(ret)
+}
+
+# --- Step 4b: Tidy the results from both models (this is correct) ---
+results_full_model <- tidy_inla_with_pvals(final_st_interaction_model)
+results_sensitivity_model <- tidy_inla_with_pvals(sensitivity_model_no_2020)
+
+# --- Step 4c: Combine the results and add significance asterisks (this is correct) ---
+sensitivity_table <- results_full_model %>%
+  filter(term != "(Intercept)" & term != "covid_period_20201") %>%
+  mutate(
+    result_full_model = paste0(round(irr, 2), " [", round(ci_low, 2), ", ", round(ci_high, 2), "]", 
+                               ifelse(p.value < 0.05, "*", ""))
+  ) %>%
+  select(term, result_full_model) %>%
+  left_join(
+    results_sensitivity_model %>%
+      mutate(
+        result_sensitivity = paste0(round(irr, 2), " [", round(ci_low, 2), ", ", round(ci_high, 2), "]",
+                                    ifelse(p.value < 0.05, "*", ""))
+      ) %>%
+      select(term, result_sensitivity),
+    by = "term"
+  )
+
+# <<< KEY FIX HERE: Manually create pretty labels from the 'term' column >>>
+# This is a robust way to clean up the variable names for the final table.
+sensitivity_table_final <- sensitivity_table %>%
+  mutate(
+    `Risk Factor` = gsub("prop_", "Prop. ", term),  # Replace 'prop_' with 'Prop. '
+    `Risk Factor` = gsub("_", " ", `Risk Factor`),      # Replace underscores with spaces
+    `Risk Factor` = stringr::str_to_title(`Risk Factor`) # Capitalize the start of each word
+  ) %>%
+  select(`Risk Factor`, result_full_model, result_sensitivity) # Reorder columns
+
+# --- Step 4d: Format and Save the Final Table (CORRECTED) ---
+
+# This creates the table object as before
+sensitivity_kable <- kable(
+  sensitivity_table_final, "html",
+  col.names = c("Risk Factor", "Main Model IRR (95% CrI)", "Sensitivity Model IRR (95% CrI)"),
+  caption = "Sensitivity Analysis: Comparison of Model Coefficients With and Without 2020 Data",
+  escape = FALSE
+) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = F) %>%
+  column_spec(1, bold = T, width = "15em") %>%
+  
+  # <<< KEY FIX HERE: Explicitly call the function from kableExtra >>>
+  kableExtra::footnote(general = "* Statistically significant at p < 0.05", footnote_as_chunk = TRUE)
+
+# The saving part remains the same
+sensitivity_table_path <- "tables/appendix_imputation/sensitivity_analysis_tablereal.png"
+save_kable(sensitivity_kable, file = sensitivity_table_path, zoom = 1.5)
+print(paste("Sensitivity analysis table saved successfully to:", sensitivity_table_path))
+```
+
+
+
+
+
+
+
