@@ -1,0 +1,537 @@
+---
+title: "HDSS data Bayesian Imputation"
+author: "Grace"
+date: "2025-07-11"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+#Load necessary libraries
+
+```{r}
+library(readxl)
+library(sf)
+library(dplyr)
+library(stringr)
+library(lubridate) # For date functions
+library(tidyr)
+library(purrr) # Often used with tidyr for list operations, though not explicitly here
+library(INLA)  # For the modeling
+library(sf)
+library(spdep) # For creating the neighborhood graph
+library(stringr)
+library(readr)
+
+```
+
+
+# Cluster shapefiles processing
+##Note that EA column has unique 509 EAs
+### Loading my shapefiles and creating it's neighboor
+
+```{r}
+# --- Step 1: Load and Combine Your Cluster Shapefiles ---
+# Your excellent code for reading multiple shapefiles.
+
+folder_path <- "./Updated Cluster/"
+
+# Define common columns
+common_cols <- c("OBJECTID", "EA", "FIRST_EA_N", "SECT_NAME", "SECT_CODE", 
+                 "CHIEFDOM_C", "CHIEFDOM_N", "DCODE", "DNAME", 
+                 "REGION_COD", "REGION_NAM", "LOC_NAME", 
+                 "EACODE", "LOC_NAMEs", "Shape_Leng", "Shape_Area", "geometry")
+
+
+# List all shapefiles in the folder
+shapefiles <- list.files(folder_path, pattern = "\\.shp$", full.names = TRUE)
+
+# Read and process each shapefile
+cluster_list <- lapply(shapefiles, function(path) {
+  cluster_sf <- st_read(path, quiet = TRUE)
+  
+  # Add cluster ID from filename
+ cluster_id <- str_extract(basename(path), "\\d+")
+  cluster_sf <- cluster_sf %>%
+    select(all_of(common_cols)) %>%
+    mutate(cluster_id = as.integer(cluster_id))
+  
+  return(cluster_sf)
+})
+
+# Combine all clusters into a single sf object
+all_clusters_raw <- bind_rows(cluster_list)
+
+
+# --- Step 2: Prepare the Main EA Boundaries Object ---
+# This is a crucial cleaning step to create our final reference map object.
+
+ea_boundaries_sf <- all_clusters_raw %>%
+  # RENAME the column containing the unique 509 EA codes to 'EA_Code' for consistency
+  # Based on your description, this is the 'EA' column.
+  rename(EA_Code = EA) %>%
+  
+  # SELECT only the columns we absolutely need for the spatial analysis
+  # This keeps the object clean and small.
+  dplyr::select(EA_Code, cluster_id, geometry) %>%
+  
+  # VALIDATE that we have 509 unique EAs
+  dplyr::distinct(EA_Code, .keep_all = TRUE)
+
+# Check our work
+print(paste("Total unique EAs loaded:", nrow(ea_boundaries_sf)))
+# This should print 509 or a number very close to it.
+
+# It's also critical to ensure the CRS is set correctly and is a PROJECTED CRS
+# for neighborhood calculations. Let's check and transform if needed.
+if (st_is_longlat(ea_boundaries_sf)) {
+  print("CRS is geographic (lat/lon). Transforming to UTM Zone 28N...")
+  ea_boundaries_sf <- st_transform(ea_boundaries_sf, crs = 32628) # EPSG for UTM 28N
+}
+print("Final CRS of the EA boundaries:")
+st_crs(ea_boundaries_sf)
+
+
+# --- Step 3: Create the Spatial Neighborhood Graph ---
+# Now this step will work because 'ea_boundaries_sf' exists.
+
+# First, find the neighbors for each EA polygon
+nb <- poly2nb(ea_boundaries_sf, queen = TRUE)
+
+# Convert the neighborhood list to a graph format that INLA can read
+nb2INLA("ea_graph.adj", nb)
+# This creates a file named 'ea_graph.adj' in your working directory.
+
+
+# --- The rest of your script for modeling will now work ---
+# For example, when y# all_eas <- unique(ea_boundaries_sf$EA_Code)
+# ... etc. ...ou define the INLA formula, you will use:
+# f(area_idx, model = "bym2", graph = "ea_graph.adj", ... )
+
+# And when you create your master grid, you will use the EA_Code from this object:
+# all_eas <- unique(ea_boundaries_sf$EA_Code)
+# ... etc. ...
+```
+
+#Read in HDSS data
+
+```{r}
+hdss_df = read_xlsx("./HDSS_Population_Data_under5.xlsx")
+
+#unique(hdss_df$EA_Code)
+```
+
+
+```{r}
+str(hdss_df)
+```
+
+
+```{r}
+names(hdss_df)
+```
+
+
+#Changing into correct data types.
+
+```{r}
+
+# --- 1. Load and Select Relevant Columns ---
+# Assuming 'hdss_raw' is your raw HDSS data frame
+
+hdss_prepared <- hdss_df %>%
+  # Select only the columns needed to start with
+  select(
+    MemID,
+    HHNO,
+    Total_Member,
+    Registration_Date,
+    Date_of_Birth,
+    Sex,
+    Village_Name,
+    Village_Classification,
+    EA_Code
+  ) %>%
+
+  # --- 2. Data Type Conversion and Cleaning ---
+  mutate(
+    # The Date_of_Birth is already in a good format, so as.Date() will handle it well.
+    # We also convert Registration_Date.
+    Date_of_Birth = as.Date(Date_of_Birth),
+    Registration_Date = as.Date(Registration_Date), # Assuming it's YYYY-MM-DD or similar
+    
+    # Convert Total_Mer to a numeric type, coercing errors to NA
+    Total_Member = as.numeric(Total_Member),
+    
+    # Convert key character columns to factors
+    Sex = as.factor(Sex),
+    Village_Classification = as.factor(Village_Classification),
+    EA_Code = as.factor(EA_Code)
+  ) %>%
+
+  # --- 3. Filter out unusable records ---
+  # A record is unusable if we don't know its birth date or location.
+  filter(!is.na(Date_of_Birth) & !is.na(EA_Code))
+
+# Let's check our work. The data types should now be correct.
+str(hdss_prepared)
+
+
+```
+
+
+
+```{r}
+head(hdss_prepared)
+```
+
+
+# Create the Master Spatio-Temporal Grid
+##Scientific Rationale: A complete spatio-temporal grid (a balanced panel) is essential for time series modeling and imputation. It ensures that every spatial unit is represented at every time point, allowing us to explicitly model missing data rather than having implicit gaps, which can bias results.
+
+
+```{r}
+
+# Define all your unique EAs and all the months in your full study period
+all_eas <- unique(hdss_prepared$EA_Code)
+all_months <- seq(from = as.Date("2019-01-01"), to = as.Date("2024-12-31"), by = "month")
+
+# Create the master grid using tidyr::crossing()
+master_ea_month_grid <- tidyr::crossing(
+  EA_Code = all_eas,
+  month_start = all_months
+)
+```
+
+
+
+```{r}
+head(master_ea_month_grid)
+```
+
+
+#Calculate Monthly Under-Five Population (for Observed Months)
+##Scientific Rationale: To derive an accurate population-at-risk count for a specific time point (month_start), the age of each individual must be dynamically calculated relative to that time point using their date of birth. An individual is included in the under-five count if they were born on or before that time point and their calculated age is less than five years. This process must also account for when an individual first enters the surveillance system (Registration_Date).
+
+
+
+```{r}
+
+# This is an efficient way to do this without a slow for-loop.
+# Create a grid of every person vs. every month in the study period
+person_month_grid <- tidyr::crossing(
+  MemID = hdss_prepared$MemID,
+  month_start = all_months
+)
+
+# Join the demographic info (DOB, EA_Code, Reg_Date) to this grid
+person_month_grid_with_info <- person_month_grid %>%
+  left_join(
+    hdss_prepared %>% select(MemID, Date_of_Birth, EA_Code, Registration_Date), 
+    by = "MemID"
+  )
+
+# Calculate age and filter for under-five population
+under_five_population <- person_month_grid_with_info %>%
+  # Calculate age in years at the start of each month
+  mutate(
+    age_years = interval(Date_of_Birth, month_start) / years(1)
+  ) %>%
+  
+  # CRITICAL FILTERING LOGIC:
+  # A person counts if:
+  # 1. They were born before the start of the month (age is positive).
+  # 2. They were less than 5 years old.
+  # 3. Their registration date is on or before the month we're checking.
+  #    (This correctly assumes we only know about people after they are registered).
+  filter(
+    age_years >= 0 & age_years < 5 & Registration_Date <= month_start
+  )
+
+# Now, aggregate by EA and month to get the final counts for the months we can observe
+hdss_pop_observed <- under_five_population %>%
+  group_by(EA_Code, month_start) %>%
+  summarise(u5_pop = n(), .groups = 'drop')
+
+# --- Merge with the Master Grid to get our final data frame for modeling/imputation ---
+final_hdss_for_imputation <- master_ea_month_grid %>%
+  left_join(hdss_pop_observed, by = c("EA_Code", "month_start"))
+
+# Check the result. You will now see 'u5_pop' values for 2023/2024 and NAs for other years.
+View(final_hdss_for_imputation)
+```
+
+
+
+
+
+```{r}
+# Calculate EA-level static variables from the cleaned HDSS data
+ea_characteristics <- hdss_prepared %>%
+  group_by(EA_Code) %>%
+  summarise(
+    # Get the village name and classification (assumes one per EA, takes the first)
+    village_name = first(Village_Name),
+    village_classification = first(Village_Classification),
+    
+    # Count the number of unique households in each EA
+    n_households = n_distinct(HHNO),
+    
+    # Calculate the average household size in the EA
+    avg_household_size = mean(Total_Member, na.rm = TRUE),
+    
+    # Calculate the proportion of females registered in the EA
+    prop_female = mean(Sex == "Female", na.rm = TRUE),
+    
+    .groups = 'drop'
+  )
+
+# --- Join these characteristics to your final HDSS data frame ---
+final_hdss_for_imputation <- final_hdss_for_imputation %>%
+  left_join(ea_characteristics, by = "EA_Code")
+```
+
+
+
+```{r}
+View(final_hdss_for_imputation)
+```
+
+
+#To handle missing under 5 population - use model-based interpolation and extrapolation. We use the patterns we can see in the data we have (the spatial structure and the short-term temporal trend) to make principled "best guesses" for the periods we don't have data for.
+
+## Stage 1: Prepare the Data and Model Components for INLA
+### INLA requires a few specific things: a numeric index for time and area, and a spatial neighborhood graph.
+#### Scientific Rationale: The Bayesian model requires a formal definition of the spatial neighborhood structure to implement the CAR prior. This is done by creating an adjacency graph, which specifies which EAs are considered neighbors. Numeric indices are used for computational efficiency within the INLA framework.
+
+
+
+```{r}
+# --- 1. Prepare the data frame ---
+# We start with 'final_hdss_for_imputation'
+# It has EA_Code, month_start, u5_pop (with NAs), and other characteristics
+
+population_modeling_data <- final_hdss_for_imputation %>%
+  # Arrange the data chronologically for each EA
+  arrange(EA_Code, month_start) %>%
+  # Create the numeric indices that INLA needs
+  mutate(
+    # Time index: a simple sequence from 1 to 72 (for 6 years of months)
+    time_idx = as.numeric(factor(month_start)),
+    # Area index: a numeric ID from 1 to 512
+    area_idx = as.numeric(factor(EA_Code))
+  )
+
+# --- 2. Create the Spatial Adjacency Graph ---
+# This tells INLA which EAs are neighbors.
+# We need your 'ea_boundaries_sf' object for this.
+
+# First, create a neighbors list using Queen contiguity
+nb <- poly2nb(ea_boundaries_sf, queen = TRUE)
+
+# Convert this neighbors list into a graph format that INLA understands
+nb2INLA("ea_adj_graph.adj", nb) # This saves a file called "ea_adj_graph.adj"
+ea_adj_graph <- inla.read.graph(filename = "ea_adj_graph.adj")
+```
+
+
+# Define and Fit the Spatio-Temporal Imputation Model: Now we specify the model structure. Our goal is to model the population count.
+## Scientific Rationale: We hypothesize that the under-five population count in a given EA and month (u5_pop_it) is a function of:
+
+### A baseline average population (α).
+### A spatially structured effect (s_i): EAs near each other will have similar population counts. We model this with a BYM2 prior.
+### A temporally structured effect (u_t): The population in one month is related to the population in the previous month. We model this with a random walk (rw1).
+#### The model will learn these spatial and temporal patterns from the 2023-2024 data and use them to predict the u5_pop values for all the time points where the data is NA.
+
+
+```{r}
+# --- 3. Define the INLA Model Formula ---
+# We are modeling u5_pop based on a global mean (intercept), a spatial pattern,
+# and a temporal pattern. We are NOT including other covariates at this stage
+# to avoid making assumptions about their effects on population.
+
+formula_population <- u5_pop ~ 1 + 
+  f(area_idx, model = "bym2", graph = ea_adj_graph, scale.model = TRUE, constr = TRUE) +
+  f(time_idx, model = "rw1")
+
+# --- 4. Fit the Model using INLA ---
+# INLA will use the non-NA values of u5_pop to fit the model and will
+# automatically generate predictions for the NA values.
+
+population_model <- inla(
+  formula_population,
+  family = "nbinomial", # Using Poisson distribution for count data
+  data = population_modeling_data,
+  # This control statement is crucial for getting predictions
+  control.predictor = list(compute = TRUE, link = 1)
+)
+
+```
+
+
+
+```{r}
+# Check the model summary (optional, but good for diagnostics)
+summary(population_model)
+```
+
+
+
+# Step 3: Extract Predictions and Create the Final Denominator Dataset
+## Now we extract the model's predictions and fill in the missing values.
+### Scientific Rationale: The output from INLA provides a full posterior distribution for the expected population count for every single EA-month, including those that were originally missing. We will use the mean of this posterior distribution as our single best estimate (the imputed value). This is a standard and robust choice.
+
+
+
+
+```{r}
+# --- 5. Extract the Predicted Values ---
+# The model output contains fitted values (predictions) for every row.
+# We are interested in the mean of the posterior predictive distribution.
+predicted_population_values <- population_model$summary.fitted.values$mean
+
+# Add these predictions as a new column to our modeling data
+population_modeling_data$u5_pop_predicted <- round(predicted_population_values)
+
+# --- 6. Create the Final, Complete Population Data Frame ---
+# We will use the predicted value only if the original 'u5_pop' was NA.
+
+final_u5_population_data <- population_modeling_data %>%
+  mutate(
+    # The coalesce() function is perfect for this: it takes the first non-NA value.
+    u5_pop_final = coalesce(u5_pop, u5_pop_predicted)
+  ) %>%
+  # Select the final columns we need for the next stage of joining
+  select(
+    EA_Code, 
+    month_start, 
+    u5_pop = u5_pop_final, # This is our complete denominator
+    village_name, # Keep the static characteristics
+    village_classification,
+    n_households,
+    avg_household_size,
+    prop_female
+  )
+
+# --- Verify the result ---
+# Check for any remaining NAs in the final population column. Should be 0.
+print("Number of missing values in final population column:")
+sum(is.na(final_u5_population_data$u5_pop))
+
+# Look at the first few rows of your complete denominator dataset
+head(final_u5_population_data)
+```
+
+
+```{r}
+View(final_u5_population_data)
+```
+
+
+# Saving my data
+
+```{r}
+
+output_csv_path <- "./Final_u5_population.csv"
+
+
+# Step 3: Save the data frame to the CSV file
+# The write_csv() function takes your data frame and the file path as arguments.
+write_csv(final_u5_population_data, file = output_csv_path)
+
+```
+
+
+
+
+# Checking for Overdispersion - I used negative binomial
+
+```{r}
+# Check your imputed population data
+# We are interested in the non-zero population counts
+pop_mean <- mean(final_u5_population_data$u5_pop)
+pop_variance <- var(final_u5_population_data$u5_pop)
+
+print(paste("Population Mean:", pop_mean))
+print(paste("Population Variance:", pop_variance))
+if (pop_variance > pop_mean) {
+  print("Indication of overdispersion in population data.")
+}
+```
+
+
+#Table of population-checking for overdispersion
+
+```{r}
+
+  # =============================================================================
+# SCRIPT 2: Create Summary Table for Population Counts
+# =============================================================================
+library(dplyr)
+library(knitr)
+library(kableExtra)
+
+# --- Prerequisite: Ensure your population data is loaded ---
+if (!exists("final_u5_population_data")) {
+  stop("ERROR: The 'final_u5_population_data' object was not found. Please load your population data.")
+}
+# --- Create a directory for the appendix files ---
+if (!dir.exists("tables/appendix_stats")) {
+  dir.create("tables/appendix_stats", recursive = TRUE)
+}
+
+# --- 1. Calculate Summary Statistics for Population ---
+mean_pop <- mean(final_u5_population_data$u5_pop, na.rm = TRUE)
+var_pop <- var(final_u5_population_data$u5_pop, na.rm = TRUE)
+
+# --- 2. Create a Data Frame for the Table ---
+pop_summary_df <- data.frame(
+  Statistic = c("Mean", "Variance"),
+  Value = c(mean_pop, var_pop)
+)
+
+# --- 3. Format and Save the Table ---
+pop_table <- pop_summary_df %>%
+  kable("html", digits = 2,
+        caption = "Descriptive Statistics for Under-Five Population Counts") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = F) %>%
+  column_spec(1, bold = T)
+
+# Define the file path for saving
+pop_table_path <- "tables/appendix_stats/population_summary.png"
+save_kable(pop_table, file = pop_table_path, zoom = 2)
+
+print(paste("Population summary table saved to:", pop_table_path))
+print(pop_summary_df)
+```
+
+
+
+
+
+# Note i am not using this approach to determine if it is poission on negative binomial, i will decide after the imputation is done
+```{r}
+# Assuming 'final_hdss_for_imputation' is your data frame with the 'u5_pop' column
+# We only check for the non-missing values
+#observed_pop <- final_hdss_for_imputation$u5_pop[!is.na(final_hdss_for_imputation$u5_pop)]
+
+#mean_pop <- mean(observed_pop)
+#var_pop <- var(observed_pop)
+
+#print(paste("Mean of observed population counts:", round(mean_pop, 2)))
+#print(paste("Variance of observed population counts:", round(var_pop, 2)))
+
+# Check the dispersion ratio
+#dispersion_ratio <- var_pop / mean_pop
+#print(paste("Dispersion ratio (Variance/Mean):", round(dispersion_ratio, 2)))
+```
+
+
+
+
+
+
